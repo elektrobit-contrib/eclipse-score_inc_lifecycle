@@ -1,0 +1,38 @@
+diff --git a/comfwdlib/include/comfwdlib/config.h b/comfwdlib/include/comfwdlib/config.h
+new file mode 100644
+--- /dev/null
++++ b/comfwdlib/include/comfwdlib/config.h
+@@ -0,0 +1,33 @@
++#ifndef COMFWDLIB_CONFIG_H
++#define COMFWDLIB_CONFIG_H
++
++#include <stdbool.h>
++
++/*
++created using:
++ - https://gitext.elektrobitautomotive.com/EB-Linux/ebcl-userland-utils/blob/master/comfwdlib/cmake/config.h.in
++ - https://gitext.elektrobitautomotive.com/EB-Linux/ebcl-userland-utils/blob/master/comfwdlib/cmake/options.cmake
++ defaults from `options.cmake` are applied at `config.h.in`
++*/
++
++#define CFL_SHM_SIM_ENV_VAR "CFL_ENABLE_SIM"
++#define CFL_CONFIG_LI_RESERVED_MEM_NAME_PROXYSHM "hv_proxycomshm@9100000"
++#define CFL_CONFIG_LI_RESERVED_MEM_NAME_FRAMEBUFFER "hv_fbshm@9500000"
++#define CFL_CONFIG_SIM 1
++#define CFL_CONFIG_SIM_SHM_NAME "comfwdlib-sim-shm"
++#define CFL_CONFIG_SIM_PROXYSHM_SIZE (0x40000UL)
++#define CFL_CONFIG_SIM_WATCHDOG_SIZE (0x1000UL)
++#define CFL_CONFIG_SIM_HICOM_SIZE (0x40000UL)
++#define CFL_CONFIG_SIM_FRAMEBUFFER_SIZE (0x400000UL)
++#define CFL_CONFIG_SIM_TOKEN_MEMORY_SIZE (0x1000UL)
++
++enum {
++    CFL_CONFIG_RINGBUFFER_SIZE = 16385,
++    CFL_CONFIG_MUTEX_WAIT_NS = 100000,
++    CFL_CONFIG_MUTEX_TIMEOUT_MS = 5,
++};
++
++bool cfl_config_hi_enabled(void);
++bool cfl_config_sim_enabled(void);
++
++#endif

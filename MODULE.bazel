@@ -189,6 +189,17 @@ use_repo(oci, "debian-test-runtime", "debian-test-runtime_linux_amd64")
 bazel_dep(name = "score_baselibs", version = "0.2.12")
 bazel_dep(name = "score_communication", version = "0.4.0")
 
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "ebcl_userland_utils",
+    build_file = "//third_party/comfwdlib:BUILD.ebcl_userland_utils.bazel",
+    commit = "ecb23864ff7b68df86a68291bf47e289315034ee",
+    patch_args = ["-p1"],
+    patches = ["//patches/ebcl_userland_utils:001-add-comfwdlib-config-header.patch"],
+    remote = "git@gitext.elektrobitautomotive.com:EB-Linux/ebcl-userland-utils.git",
+)
+
 # Needed to fix bazel mod errors
 # see https://github.com/grpc/grpc-java/issues/12165
 bazel_dep(name = "grpc-java", version = "1.78.0")
