@@ -44,6 +44,7 @@ bool WatchdogEbclfsaImpl::init(
     }
 
     configured_ = true;
+    LM_LOG_INFO() << "Watchdog: Initialization succeeded";
     return true;
 }
 
@@ -67,6 +68,7 @@ bool WatchdogEbclfsaImpl::enable() noexcept
     }
 
     state_ = ELibState::activated;
+    LM_LOG_INFO() << "Watchdog: Enable succeeded";
     return true;
 }
 
@@ -80,6 +82,7 @@ void WatchdogEbclfsaImpl::disable() noexcept
     // Save to ignore return value here, cleanup is best effort only.
     static_cast<void>(os_.shmDeinit());
     state_ = ELibState::idle;
+    LM_LOG_INFO() << "Watchdog: Disabled";
 }
 
 void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
@@ -91,6 +94,7 @@ void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
 
     // Save to ignore return value here. If the heartbeat fails, the watchdog will eventually fire.
     static_cast<void>(os_.doHeartbeat());
+    LM_LOG_INFO() << "Watchdog: Service triggered";
 }
 
 void WatchdogEbclfsaImpl::fireWatchdogReaction() noexcept
