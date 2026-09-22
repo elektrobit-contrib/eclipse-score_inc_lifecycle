@@ -16,12 +16,16 @@
 
 #include "score/mw/launch_manager/alive_monitor/details/timers/OsClockInterface.hpp"
 
+#include <iostream>
+
 namespace score::mw::lifecycle::internal::watchdog
 {
 
 WatchdogEbclfsaImpl::WatchdogEbclfsaImpl(IEbclfsaWatchdogOs& os) noexcept
     : IWatchdogIf(), os_(os), state_(ELibState::idle), configured_(false)
 {
+    LM_LOG_ERROR() << "Watchdog: Constructor called";
+    std::cout << "Watchdog: Constructor called" << std::endl;
 }
 
 bool WatchdogEbclfsaImpl::init(
@@ -44,7 +48,8 @@ bool WatchdogEbclfsaImpl::init(
     }
 
     configured_ = true;
-    LM_LOG_INFO() << "Watchdog: Initialization succeeded";
+    LM_LOG_ERROR() << "Watchdog: Initialization succeeded";
+    std::cout << "Watchdog: Initialization succeeded" << std::endl;
     return true;
 }
 
@@ -68,7 +73,8 @@ bool WatchdogEbclfsaImpl::enable() noexcept
     }
 
     state_ = ELibState::activated;
-    LM_LOG_INFO() << "Watchdog: Enable succeeded";
+    LM_LOG_ERROR() << "Watchdog: Enable succeeded";
+    std::cout << "Watchdog: Enable succeeded" << std::endl;
     return true;
 }
 
@@ -82,7 +88,8 @@ void WatchdogEbclfsaImpl::disable() noexcept
     // Save to ignore return value here, cleanup is best effort only.
     static_cast<void>(os_.shmDeinit());
     state_ = ELibState::idle;
-    LM_LOG_INFO() << "Watchdog: Disabled";
+    LM_LOG_ERROR() << "Watchdog: Disabled";
+    std::cout << "Watchdog: Disabled" << std::endl;
 }
 
 void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
@@ -94,7 +101,8 @@ void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
 
     // Save to ignore return value here. If the heartbeat fails, the watchdog will eventually fire.
     static_cast<void>(os_.doHeartbeat());
-    LM_LOG_INFO() << "Watchdog: Service triggered";
+    LM_LOG_ERROR() << "Watchdog: Service triggered";
+    std::cout << "Watchdog: Service triggered" << std::endl;
 }
 
 void WatchdogEbclfsaImpl::fireWatchdogReaction() noexcept
@@ -108,6 +116,7 @@ void WatchdogEbclfsaImpl::fireWatchdogReaction() noexcept
 
     // This log message is introduced as a result of FMEA
     LM_LOG_FATAL() << "Watchdog: Ceasing EBcLfSA watchdog heartbeat to trigger a platform reaction";
+    std::cout << "Watchdog: Ceasing EBcLfSA watchdog heartbeat to trigger a platform reaction" << std::endl;
 
     waitForever();
 }
