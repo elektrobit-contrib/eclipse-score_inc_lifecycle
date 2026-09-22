@@ -53,3 +53,55 @@ lm_cc_test(
         "@score_baselibs//score/os/mocklib:unistd_mock",
     ],
 )
+
+cc_library(
+    name = "ebclfsa_watchdog_os",
+    srcs = ["EbclfsaWatchdogOs.cpp"],
+    hdrs = ["EbclfsaWatchdogOs.hpp"],
+    include_prefix = "score/mw/launch_manager/watchdog/details",
+    strip_include_prefix = "/score/launch_manager/src/daemon/src/watchdog/details",
+    visibility = ["//score/launch_manager/src/daemon/src/watchdog:__subpackages__"],
+    deps = [
+        "@ebcl_userland_utils//:comfwdlib",
+    ],
+)
+
+cc_library(
+    name = "mock_ebclfsa_watchdog_os",
+    testonly = True,
+    hdrs = ["mock_EbclfsaWatchdogOs.hpp"],
+    include_prefix = "score/mw/launch_manager/watchdog/details",
+    strip_include_prefix = "/score/launch_manager/src/daemon/src/watchdog/details",
+    visibility = ["//score/launch_manager/src/daemon/src/watchdog:__subpackages__"],
+    deps = [
+        ":ebclfsa_watchdog_os",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
+    name = "watchdog_ebclfsa_impl",
+    srcs = ["WatchdogEbclfsaImpl.cpp"],
+    hdrs = ["WatchdogEbclfsaImpl.hpp"],
+    include_prefix = "score/mw/launch_manager/watchdog/details",
+    strip_include_prefix = "/score/launch_manager/src/daemon/src/watchdog/details",
+    visibility = ["//score/launch_manager/src/daemon/src/watchdog:__subpackages__"],
+    deps = [
+        ":ebclfsa_watchdog_os",
+        "//score/launch_manager/src/daemon/src/alive_monitor/details/timers:os_clock_interface",
+        "//score/launch_manager/src/daemon/src/common:log",
+        "//score/launch_manager/src/daemon/src/configuration:watchdog_config",
+        "//score/launch_manager/src/daemon/src/watchdog:i_watchdog_if",
+    ],
+)
+
+lm_cc_test(
+    name = "watchdog_ebclfsa_impl_UT",
+    srcs = ["WatchdogEbclfsaImpl_UT.cpp"],
+    deps = [
+        ":mock_ebclfsa_watchdog_os",
+        ":watchdog_ebclfsa_impl",
+        "//score/launch_manager/src/daemon/src/configuration:watchdog_config",
+        "@googletest//:gtest_main",
+    ],
+)

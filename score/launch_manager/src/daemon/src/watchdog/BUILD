@@ -33,7 +33,7 @@ cc_library(
     visibility = ["//score:__subpackages__"],
     deps = [
         ":i_watchdog_if",
-        "//score/launch_manager/src/daemon/src/watchdog/details:watchdog_impl",
+        "//score/launch_manager/src/daemon/src/watchdog/details:watchdog_ebclfsa_impl",
     ],
 )
 

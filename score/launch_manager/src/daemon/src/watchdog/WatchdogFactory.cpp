@@ -13,14 +13,14 @@
 
 #include "score/mw/launch_manager/watchdog/WatchdogFactory.hpp"
 
-#include "score/mw/launch_manager/watchdog/details/WatchdogImpl.hpp"
+#include "score/mw/launch_manager/watchdog/details/WatchdogEbclfsaImpl.hpp"
 
 namespace score::mw::lifecycle::internal::watchdog
 {
 
 std::unique_ptr<IWatchdogIf> createWatchdog()
 {
-    return std::make_unique<WatchdogImpl>();
+    return std::make_unique<WatchdogEbclfsaImpl>();
 }
 
 }  // namespace score::mw::lifecycle::internal::watchdog

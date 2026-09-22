@@ -114,6 +114,19 @@ bool_flag(
     visibility = ["//visibility:public"],
 )
 
+bool_flag(
+    name = "enable_miri_tests",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "miri_tests_enabled",
+    flag_values = {
+        ":enable_miri_tests": "True",
+    },
+)
+
 config_setting(
     name = "lm_use_cout_log",
     flag_values = {

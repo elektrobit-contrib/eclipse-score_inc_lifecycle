@@ -131,8 +131,7 @@ miri_test(
         "no-coverage",
     ],
     target_compatible_with = select({
-        "//config:unit_qemu": ["@platforms//os:linux"],
-        "//config:unit_host": ["@platforms//os:linux"],
+        "//config:miri_tests_enabled": ["@platforms//os:linux"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
 )
