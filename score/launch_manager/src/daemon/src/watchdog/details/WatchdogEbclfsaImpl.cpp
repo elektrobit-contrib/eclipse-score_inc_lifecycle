@@ -16,16 +16,13 @@
 
 #include "score/mw/launch_manager/alive_monitor/details/timers/OsClockInterface.hpp"
 
-#include <iostream>
-
 namespace score::mw::lifecycle::internal::watchdog
 {
 
 WatchdogEbclfsaImpl::WatchdogEbclfsaImpl(IEbclfsaWatchdogOs& os) noexcept
-    : IWatchdogIf(), os_(os), state_(ELibState::idle), configured_(false)
+    : IWatchdogIf(), os_(os), state_(ELibState::idle), configured_(false), service_count_(0)
 {
-    LM_LOG_ERROR() << "Watchdog: Constructor called";
-    std::cout << "Watchdog: Constructor called" << std::endl;
+    LM_LOG_ERROR() << "Ebclfsa Watchdog: Constructor called";
 }
 
 bool WatchdogEbclfsaImpl::init(
@@ -37,19 +34,20 @@ bool WatchdogEbclfsaImpl::init(
 
     if ((state_ != ELibState::idle) || configured_)
     {
-        LM_LOG_ERROR() << "Watchdog: EBcLfSA watchdog has already been configured. Watchdog initialization failed.";
+        LM_LOG_ERROR()
+            << "Ebclfsa Watchdog: EBcLfSA watchdog has already been configured. Watchdog initialization failed.";
         return false;
     }
 
     if (cycle_time_ns <= 0)
     {
-        LM_LOG_ERROR() << "Watchdog: Invalid cycle time" << cycle_time_ns << "ns. Watchdog initialization failed.";
+        LM_LOG_ERROR() << "Ebclfsa Watchdog: Invalid cycle time" << cycle_time_ns
+                       << "ns. Watchdog initialization failed.";
         return false;
     }
 
     configured_ = true;
-    LM_LOG_ERROR() << "Watchdog: Initialization succeeded";
-    std::cout << "Watchdog: Initialization succeeded" << std::endl;
+    LM_LOG_ERROR() << "Ebclfsa Watchdog: Initialization succeeded";
     return true;
 }
 
@@ -68,13 +66,12 @@ bool WatchdogEbclfsaImpl::enable() noexcept
 
     if (os_.shmInit() < 0)
     {
-        LM_LOG_ERROR() << "Watchdog: Failed to initialize EBcLfSA watchdog shared memory interface.";
+        LM_LOG_ERROR() << "Ebclfsa Watchdog: Failed to initialize EBcLfSA watchdog shared memory interface.";
         return false;
     }
 
     state_ = ELibState::activated;
-    LM_LOG_ERROR() << "Watchdog: Enable succeeded";
-    std::cout << "Watchdog: Enable succeeded" << std::endl;
+    LM_LOG_ERROR() << "Ebclfsa Watchdog: Enable succeeded";
     return true;
 }
 
@@ -88,8 +85,7 @@ void WatchdogEbclfsaImpl::disable() noexcept
     // Save to ignore return value here, cleanup is best effort only.
     static_cast<void>(os_.shmDeinit());
     state_ = ELibState::idle;
-    LM_LOG_ERROR() << "Watchdog: Disabled";
-    std::cout << "Watchdog: Disabled" << std::endl;
+    LM_LOG_ERROR() << "Ebclfsa Watchdog: Disabled";
 }
 
 void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
@@ -101,8 +97,12 @@ void WatchdogEbclfsaImpl::serviceWatchdog() noexcept
 
     // Save to ignore return value here. If the heartbeat fails, the watchdog will eventually fire.
     static_cast<void>(os_.doHeartbeat());
-    LM_LOG_ERROR() << "Watchdog: Service triggered";
-    std::cout << "Watchdog: Service triggered" << std::endl;
+    ++service_count_;
+
+    if (service_count_ % 1000 == 0)
+    {
+        LM_LOG_ERROR() << "Ebclfsa Watchdog: Service triggered " << service_count_ << " times.";
+    }
 }
 
 void WatchdogEbclfsaImpl::fireWatchdogReaction() noexcept
@@ -115,8 +115,7 @@ void WatchdogEbclfsaImpl::fireWatchdogReaction() noexcept
     state_ = ELibState::react;
 
     // This log message is introduced as a result of FMEA
-    LM_LOG_FATAL() << "Watchdog: Ceasing EBcLfSA watchdog heartbeat to trigger a platform reaction";
-    std::cout << "Watchdog: Ceasing EBcLfSA watchdog heartbeat to trigger a platform reaction" << std::endl;
+    LM_LOG_FATAL() << "Ebclfsa Watchdog: Ceasing EBcLfSA watchdog heartbeat to trigger a platform reaction";
 
     waitForever();
 }

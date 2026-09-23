@@ -83,6 +83,8 @@ class WatchdogEbclfsaImpl : public IWatchdogIf
     ELibState state_;
     /// @brief True once init() has been called successfully.
     bool configured_;
+    /// @brief Number of times serviceWatchdog() has been called.
+    std::size_t service_count_;
 };
 
 }  // namespace score::mw::lifecycle::internal::watchdog
