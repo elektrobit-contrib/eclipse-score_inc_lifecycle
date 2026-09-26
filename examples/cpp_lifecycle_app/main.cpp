@@ -20,12 +20,12 @@
 #include <vector>
 
 #ifdef __linux__
-#include <linux/prctl.h>
 #include <sys/prctl.h>
 #endif
 
 #include <score/mw/lifecycle/application.h>
 #include <score/mw/lifecycle/runapplication.h>
+#include <score/thread_compat.hpp>
 
 /// @brief CLI configuration options for the not_supervised_application process
 struct Config
@@ -153,20 +153,20 @@ class LifecycleApp final : public score::mw::lifecycle::Application
 
     std::int32_t Run(const score::cpp::stop_token& stopToken) override
     {
-        std::chrono::time_point<std::chrono::steady_clock> startTime = std::chrono::steady_clock::now();
+        auto startTime = score::cpp::compat::steady_clock::now();
         std::chrono::duration<double, std::milli> runTime;
 
         timespec req{
             static_cast<time_t>(m_config.responseTimeInMs / 1000),
             static_cast<long>((m_config.responseTimeInMs % 1000) * 1000000L)};
 
-        auto timeLastVerboseLog = std::chrono::steady_clock::now();
+        auto timeLastVerboseLog = score::cpp::compat::steady_clock::now();
 
         while (!stopToken.stop_requested())
         {
             if (true == m_config.crashRequested)
             {
-                runTime = std::chrono::steady_clock::now() - startTime;
+                runTime = score::cpp::compat::steady_clock::now() - startTime;
                 int timeTillCrash = static_cast<int>(m_config.crashTimeInMs - runTime.count());
 
                 if (timeTillCrash < m_config.responseTimeInMs)
@@ -185,7 +185,7 @@ class LifecycleApp final : public score::mw::lifecycle::Application
 
             if (m_config.verbose)
             {
-                const auto now = std::chrono::steady_clock::now();
+                const auto now = score::cpp::compat::steady_clock::now();
                 if (now - timeLastVerboseLog >= std::chrono::seconds(1))
                 {
                     std::cout << "LifecycleApp: Running in verbose mode" << std::endl;

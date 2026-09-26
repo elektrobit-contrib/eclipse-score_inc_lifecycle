@@ -14,6 +14,7 @@
 #include <utility>
 
 #include <score/assert.hpp>
+#include <score/exception_compat.hpp>
 
 #include "score/mw/launch_manager/alive_monitor/details/AliveImpl.h"
 #include "score/mw/lifecycle/alive.h"
@@ -57,12 +58,12 @@ void* score_lcm_alive_initialize(const char* instanceSpecifier)
         return nullptr;
     }
 
-    try
+    SCORE_CPP_TRY
     {
         auto* alivePtr = new score::mw::lifecycle::Alive(instanceSpecifier);
         return static_cast<void*>(alivePtr);
     }
-    catch (...)
+    SCORE_CPP_CATCH_ALL
     {
         return nullptr;
     }

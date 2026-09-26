@@ -23,8 +23,10 @@
 #include "score/mw/launch_manager/process_group_manager/details/safe_process_map.hpp"
 #include "score/mw/launch_manager/process_group_manager/process_state.hpp"
 #include <score/stop_token.hpp>
+#include <score/thread_compat.hpp>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 
 namespace score::mw::lifecycle::internal
 {
@@ -74,7 +76,7 @@ class ProcessInfoNode final : public IComponent
     {
     }
 
-    ProcessInfoNode(ProcessInfoNode& other) = delete;
+    ProcessInfoNode(const ProcessInfoNode& other) = delete;
     ProcessInfoNode& operator=(const ProcessInfoNode& other) = delete;
     ProcessInfoNode& operator=(ProcessInfoNode&& other) = delete;
     ~ProcessInfoNode() = default;
@@ -197,6 +199,9 @@ class ProcessInfoNode final : public IComponent
 
     /// @brief Pointer to the ControlClientChannel object if it exists
     ControlClientChannelP control_client_channel_{nullptr};
+
+    /// @brief Guards control_client_channel_ (std::atomic_load/store on shared_ptr need libc++ threads)
+    mutable score::cpp::compat::mutex control_client_channel_mutex_{};
 
     /// @brief Pointer to the comms for this process
     osal::IpcCommsP sync_{nullptr};

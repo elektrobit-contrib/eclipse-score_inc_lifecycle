@@ -14,10 +14,13 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <signal.h>
 #include <algorithm>
 #include <csignal>
+#include <ctime>
 
 #include "score/mw/launch_manager/common/log.hpp"
+#include "score/mw/launch_manager/osal/shm_resize.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/process_monitor.hpp"
 #include "score/mw/launch_manager/process_group_manager/process_group_manager.hpp"
 
@@ -29,6 +32,41 @@ static std::atomic_bool em_cancelled{false};
 static void my_signal_handler(int)
 {
     em_cancelled.store(true);
+}
+
+namespace
+{
+
+/// @brief The signals that make launch_manager shut down.
+sigset_t terminationSignals() noexcept
+{
+    sigset_t signals;
+    static_cast<void>(sigemptyset(&signals));
+    for (const int signal_number :
+         {SIGALRM, SIGHUP, SIGINT, SIGIO, SIGPROF, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGVTALRM})
+    {
+        static_cast<void>(sigaddset(&signals, signal_number));
+    }
+    return signals;
+}
+
+/// @brief Consumes pending termination signals without blocking and sets em_cancelled if there was one.
+void pollTerminationSignals() noexcept
+{
+    const sigset_t signals = terminationSignals();
+    const timespec no_wait{0, 0};
+    while (sigtimedwait(&signals, nullptr, &no_wait) > 0)
+    {
+        my_signal_handler(SIGTERM);
+    }
+}
+
+}  // namespace
+
+void ProcessGroupManager::blockTerminationSignals() noexcept
+{
+    const sigset_t signals = terminationSignals();
+    static_cast<void>(pthread_sigmask(SIG_BLOCK, &signals, nullptr));
 }
 
 void ProcessGroupManager::cancel()
@@ -57,24 +95,17 @@ ProcessGroupManager::ProcessGroupManager(
 
 bool ProcessGroupManager::initialize()
 {
-    // setup signal handler
+    // EB corbos Linux for Safety Applications (HI application) PoC: no asynchronous signal handlers.
+    //
+    // Running a signal handler makes the kernel rewrite the user registers (pc, sp, x0-x2, x30) to
+    // enter the handler, and returning from it needs rt_sigreturn. For a high-integrity application
+    // the MoniLisa hypervisor monitor requires the registers to be unchanged across every kernel
+    // entry/exit ("Safees: mismatch in execution state"), and rt_sigreturn is not on its syscall
+    // allowlist. So the termination signals are blocked in all threads (main() already does this
+    // before any thread exists; repeated here for callers that do not go through main()) and the
+    // main loop in run() consumes them with a non-blocking sigtimedwait (rt_sigtimedwait is allowed).
     em_cancelled.store(false);
-    // RULECHECKER_comment(1, 1, check_union_object, "Union type defined in external library is used.", true)
-    struct sigaction action;
-
-    action.sa_handler = my_signal_handler;
-    sigemptyset(&action.sa_mask);
-    action.sa_flags = 0;
-    sigaction(SIGALRM, &action, NULL);
-    sigaction(SIGHUP, &action, NULL);
-    sigaction(SIGINT, &action, NULL);
-    sigaction(SIGIO, &action, NULL);
-    sigaction(SIGPROF, &action, NULL);
-    sigaction(SIGQUIT, &action, NULL);
-    sigaction(SIGTERM, &action, NULL);
-    sigaction(SIGUSR1, &action, NULL);
-    sigaction(SIGUSR2, &action, NULL);
-    sigaction(SIGVTALRM, &action, NULL);
+    blockTerminationSignals();
 
     if (!initializeControlClientHandler())
     {
@@ -167,7 +198,8 @@ bool ProcessGroupManager::initializeControlClientHandler()
     {
         shm_unlink(shm_name);
 
-        if (0 == ftruncate(fd, static_cast<off_t>(sizeof(osal::Semaphore))))
+        // HI application PoC: ftruncate (syscall 46) is not allowed by MoniLisa, see shm_resize.hpp.
+        if (0 == osal::resizeSharedMemory(fd, sizeof(osal::Semaphore)))
         {
             int fd2 =
                 dup2(fd, osal::IpcCommsSync::control_client_handler_nudge_fd);  // always make sure we are using fd=4
@@ -261,6 +293,7 @@ bool ProcessGroupManager::run()
 
     if (result)
     {
+        pollTerminationSignals();
         while (!em_cancelled.load())
         {
             // Wait for something to happen...
@@ -289,6 +322,7 @@ bool ProcessGroupManager::run()
             }
 
             watchdog_->serviceWatchdog();
+            pollTerminationSignals();
         }
         LM_LOG_INFO() << "ProcessGroupManager::run() - received SIGTERM, exiting";
     }

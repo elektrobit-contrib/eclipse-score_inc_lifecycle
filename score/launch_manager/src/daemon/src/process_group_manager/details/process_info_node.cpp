@@ -18,6 +18,7 @@
 #include "score/mw/launch_manager/osal/ipc_comms.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/safe_process_map.hpp"
 #include <score/assert.hpp>
+#include <score/thread_compat.hpp>
 #include <unistd.h>
 #include <cstring>
 
@@ -218,10 +219,12 @@ IComponent::RequestResult ProcessInfoNode::tryHandleTermination(int32_t process_
         }
     }
 
-    if (control_client_channel_)
+    ControlClientChannelP channel{getControlClientChannel()};
+    if (channel)
     {
-        control_client_channel_->releaseParentMapping();
-        std::atomic_store(&control_client_channel_, ControlClientChannelP{});
+        channel->releaseParentMapping();
+        std::lock_guard<score::cpp::compat::mutex> lock{control_client_channel_mutex_};
+        control_client_channel_.reset();
     }
 
     return res;
@@ -245,7 +248,7 @@ IComponent::RequestResult ProcessInfoNode::startProcess(score::cpp::stop_token s
                    << "/" << config_.component_properties.binary_name;
 
     std::optional<ComponentError> error;
-    const std::chrono::time_point initial_time = std::chrono::steady_clock::now();
+    const std::chrono::time_point initial_time = score::cpp::compat::steady_clock::now();
 
     for (std::uint8_t attempts = start_tries_; attempts != 0U; attempts--)
     {
@@ -271,7 +274,7 @@ IComponent::RequestResult ProcessInfoNode::startProcess(score::cpp::stop_token s
 
         if (osal::OsalReturnType::kSuccess == process_handling_.process_interface_->startProcess(pid_, sync_, config_))
         {
-            const std::chrono::time_point launched_time = std::chrono::steady_clock::now();
+            const std::chrono::time_point launched_time = score::cpp::compat::steady_clock::now();
             LM_LOG_DEBUG() << "startProcess pid" << pid_ << "received for process:" << identifier_ << "( startup time:"
                            << std::chrono::round<std::chrono::microseconds>(launched_time - initial_time) << ")";
 
@@ -307,7 +310,7 @@ IComponent::RequestResult ProcessInfoNode::startProcess(score::cpp::stop_token s
 
         sync_.reset();
     }
-    const std::chrono::time_point finished_time = std::chrono::steady_clock::now();
+    const std::chrono::time_point finished_time = score::cpp::compat::steady_clock::now();
     LM_LOG_DEBUG() << "startProcess for process (" << config_.name << ") done, took"
                    << std::chrono::round<std::chrono::milliseconds>(finished_time - initial_time);
 
@@ -357,7 +360,9 @@ IComponent::ComponentError ProcessInfoNode::getErrorAfterState(ProcessState stat
 void ProcessInfoNode::setupControlClientChannel()
 {
     // Make sure we store the control_client_channel before waiting for kRunning
-    std::atomic_store(&control_client_channel_, ControlClientChannel::getControlClientChannel(sync_));
+    ControlClientChannelP channel{ControlClientChannel::getControlClientChannel(sync_)};
+    std::lock_guard<score::cpp::compat::mutex> lock{control_client_channel_mutex_};
+    control_client_channel_ = std::move(channel);
 }
 
 score::cpp::expected_blank<IComponent::ComponentError> ProcessInfoNode::handleProcessStillStarting(
@@ -574,7 +579,8 @@ IdentifierHash ProcessInfoNode::getIdentifier() const
 
 ControlClientChannelP ProcessInfoNode::getControlClientChannel() const
 {
-    return std::atomic_load(&control_client_channel_);
+    std::lock_guard<score::cpp::compat::mutex> lock{control_client_channel_mutex_};
+    return control_client_channel_;
 }
 
 }  // namespace score::mw::lifecycle::internal

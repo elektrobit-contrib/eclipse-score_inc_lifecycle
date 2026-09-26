@@ -15,6 +15,7 @@
 
 #include <mutex>
 
+#include "score/mw/launch_manager/common/concurrency/spin_mutex.hpp"
 #include "score/mw/launch_manager/recovery_client/irecovery_client.h"
 
 namespace score::mw::lifecycle
@@ -34,7 +35,8 @@ class RecoveryClient final : public IRecoveryClient
     bool sendRecoveryRequest(const score::mw::lifecycle::IdentifierHash& process_identifier) noexcept override;
 
   private:
-    mutable std::mutex callback_mutex_;
+    // SpinMutex: std::mutex would block in futex, not allowed for HI apps (see spin_mutex.hpp).
+    mutable internal::SpinMutex callback_mutex_;
     RecoveryRequestCallback callback_;
 };
 }  // namespace score::mw::lifecycle

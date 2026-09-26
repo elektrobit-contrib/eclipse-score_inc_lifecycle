@@ -30,13 +30,12 @@ inline std::string aliveInterfacePath(const IdentifierHash& component_name)
     // The maximum number of digits in a string representation of a uint64_t, +1 for a null terminator
     constexpr std::size_t kMaxNumberLength = std::numeric_limits<std::uint64_t>::digits10 + 1;
     std::array<char, kMaxNumberLength> buf{};
-    std::to_chars_result result = std::to_chars(buf.begin(), buf.end(), component_name.data());
+    // data() instead of begin(): libc++ array iterators are not plain pointers.
+    std::to_chars_result result = std::to_chars(buf.data(), buf.data() + buf.size(), component_name.data());
     SCORE_LANGUAGE_FUTURECPP_ASSERT_DBG_MESSAGE(
         result.ec == std::errc(), "to_chars failed, meaning the hash was converted to more than 20 characters!");
 
-    *result.ptr = '\0';
-
-    return "/lifecycle_health_" + std::string{buf.begin(), result.ptr};
+    return "/lifecycle_health_" + std::string{buf.data(), result.ptr};
 }
 
 }  // namespace score::mw::lifecycle::internal

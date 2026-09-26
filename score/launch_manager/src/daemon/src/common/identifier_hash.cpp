@@ -82,14 +82,14 @@ std::size_t Fnv1aHash(std::string_view data) noexcept
 IdentifierHash::IdentifierHash(const std::string& id)
 {
     hash_id_ = Fnv1aHash(id);
-    const std::lock_guard<std::mutex> lock(get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(get_registry_mutex());
     get_registry()[hash_id_] = id;
 }
 
 IdentifierHash::IdentifierHash(std::string_view id)
 {
     hash_id_ = Fnv1aHash(id);
-    const std::lock_guard<std::mutex> lock(get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(get_registry_mutex());
     get_registry()[hash_id_] = id;
 }
 
@@ -97,7 +97,7 @@ IdentifierHash::IdentifierHash(const char* id)
 {
     const std::string_view sv = (id != nullptr) ? std::string_view(id) : std::string_view("");
     hash_id_ = Fnv1aHash(sv);
-    const std::lock_guard<std::mutex> lock(get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(get_registry_mutex());
     get_registry()[hash_id_] = sv;
 }
 
@@ -129,7 +129,7 @@ bool IdentifierHash::operator<(const IdentifierHash& other) const
 IdentifierHash::IdentifierHash()
 {
     hash_id_ = Fnv1aHash(std::string_view(""));
-    const std::lock_guard<std::mutex> lock(get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(get_registry_mutex());
     get_registry()[hash_id_] = "";
 }
 
@@ -145,11 +145,11 @@ std::unordered_map<std::size_t, std::string>& IdentifierHash::get_registry()
     return registry;
 }
 
-std::mutex& IdentifierHash::get_registry_mutex()
+internal::SpinMutex& IdentifierHash::get_registry_mutex()
 {
     /// Static mutex protecting the registry from concurrent access, since IdentifierHash
     /// instances are constructed and their string representation is read from multiple threads.
-    static std::mutex registry_mutex;
+    static internal::SpinMutex registry_mutex;
     return registry_mutex;
 }
 

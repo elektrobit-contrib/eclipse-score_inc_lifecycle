@@ -136,6 +136,12 @@ class ProcessGroupManager final : public ITransitionResultPublisher
     /// @brief Cancels processGroupManager main routine as though SIGTERM had been sent
     void cancel();
 
+    /// @brief Blocks the termination signals (SIGTERM, SIGINT, ...) in the calling thread.
+    /// @details Call this before any thread is created so that every thread inherits the mask.
+    /// The signals are then consumed by polling in run(), never delivered to a handler. This is
+    /// required when launch_manager runs as an EB corbos Linux for Safety Applications HI app.
+    static void blockTerminationSignals() noexcept;
+
     const IdentifierHash recovery_state_{"fallback"};
 
   private:

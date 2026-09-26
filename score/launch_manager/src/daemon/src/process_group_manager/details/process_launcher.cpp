@@ -16,7 +16,9 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <libgen.h>
+#include <sched.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <limits.h>
@@ -29,6 +31,7 @@
 #include "score/mw/launch_manager/osal/security_policy.hpp"
 #include "score/mw/launch_manager/osal/set_affinity.hpp"
 #include "score/mw/launch_manager/osal/set_groups.hpp"
+#include "score/mw/launch_manager/osal/shm_resize.hpp"
 #include "score/mw/launch_manager/osal/sys_exit.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/process_launcher.hpp"
 #include "score/mw/launch_manager/process_group_manager/iprocess.hpp"
@@ -36,13 +39,22 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <memory>
+#include <new>
 
 constexpr int kPidZero = 0;  // This value is used to check if the process ID (uses pid_t) is valid or not.
 constexpr int kPosixSuccess = 0;
+
+#if defined(__linux__)
+/// Stack for the child between clone() and execve(). The child only runs the setup code in
+/// handleChildProcess() (no allocations, no deep call chains), so 64 KiB is plenty.
+constexpr std::size_t kChildStackSize = 64U * 1024U;
+#endif
 
 namespace
 {
@@ -222,6 +234,78 @@ OsalReturnType ProcessLauncher::startProcess(
             /// @todo need to recheck after logging framework implementation.
             static_cast<void>(fflush(stdout));
 
+            // Everything the child needs for execve() is prepared here, in the parent. The child
+            // must not allocate: launch_manager is multi-threaded, and a malloc lock held by
+            // another thread at clone time stays locked forever in the child's copy of memory.
+            // (Environment::envp() rebuilds a std::vector and therefore allocates, too.)
+            std::array<const char*, kArgvArraySize> argv{};
+            std::size_t arg_idx = 0U;
+            argv[arg_idx++] = executable_path.c_str();
+            for (const auto& arg : config.component_properties.process_arguments)
+            {
+                if (arg_idx < kArgvArraySize - 1U)
+                {
+                    argv[arg_idx++] = arg.c_str();
+                }
+            }
+            argv[arg_idx] = nullptr;
+            char* const* envp = config.deployment_config.environmental_variables.envp();
+
+            ChildProcessConfig param = {config, fd, block};
+
+#if defined(__linux__)
+            // EB corbos Linux for Safety Applications (HI application) PoC: fork() -> clone().
+            //
+            // fork() (and vfork()) issue clone(SIGCHLD, stack=0); aarch64 has no fork syscall.
+            // The LKP kernel hook in kernel_clone() reports args->stack, i.e. 0, to the MoniLisa
+            // hypervisor monitor as the child's stack pointer. MoniLisa's Safees then expects
+            // sp == 0 when the child first returns to user space, finds the real (inherited) sp,
+            // and raises "Safees: mismatch in execution state" -> safe state.
+            //
+            // clone() with an explicit stack reports that stack as the child's sp, which matches.
+            // Without CLONE_VM the child still gets its own copy of the address space, i.e. the
+            // same semantics as fork(), and lisa-libc's clone() wrapper runs __post_Fork() in the
+            // child. The stack only has to exist in the child's copy: freeing the parent's copy
+            // after clone() returns does not affect the child.
+            struct ChildStartArgs
+            {
+                ProcessLauncher* launcher;
+                ChildProcessConfig* param;
+                const char* const* argv;
+                char* const* envp;
+            };
+            ChildStartArgs start_args{this, &param, argv.data(), envp};
+
+            const auto child_entry = [](void* arg) -> int {
+                auto* args = static_cast<ChildStartArgs*>(arg);
+                args->launcher->handleChildProcess(*args->param, args->argv, args->envp);
+                return EXIT_FAILURE;  // not reached: handleChildProcess() either execs or exits
+            };
+
+            const std::unique_ptr<std::byte[]> child_stack{new (std::nothrow) std::byte[kChildStackSize]};
+            if (child_stack)
+            {
+                pid = ::clone(
+                    child_entry,
+                    std::next(child_stack.get(), static_cast<std::ptrdiff_t>(kChildStackSize)),
+                    SIGCHLD,
+                    &start_args);
+            }
+            else
+            {
+                pid = -1;
+                LM_LOG_ERROR() << "Unable to allocate the child stack for" << executable_path;
+            }
+
+            if (pid > kPidZero)
+            {
+                result = OsalReturnType::kSuccess;
+            }
+            else
+            {
+                LM_LOG_ERROR() << "clone failed: Unable to create a new process. Error:" << errno_message(errno);
+            }
+#else
             pid = fork();
 
             if (pid == kPosixSuccess)
@@ -232,8 +316,7 @@ OsalReturnType ProcessLauncher::startProcess(
                  * which were held at that time will never be released.
                  * See `man 2 fork`.
                  */
-                ChildProcessConfig param = {config, fd, block};
-                handleChildProcess(param);
+                handleChildProcess(param, argv.data(), envp);
                 result = OsalReturnType::kSuccess;
             }
             else if (pid > kPidZero)
@@ -244,6 +327,7 @@ OsalReturnType ProcessLauncher::startProcess(
             {
                 LM_LOG_ERROR() << "Fork failed: Unable to create a new process.";
             }
+#endif
         }
         else
         {
@@ -305,9 +389,10 @@ bool ProcessLauncher::setupComms(IpcCommsP& block, int& fd, const configuration:
 
     shm_unlink(shm_name.data());
 
-    if (-1 == ftruncate(fd, static_cast<int>(length)))
+    // HI application PoC: ftruncate (syscall 46) is not allowed by MoniLisa, see shm_resize.hpp.
+    if (-1 == resizeSharedMemory(fd, length))
     {
-        LM_LOG_ERROR() << "ftruncate failed:" << config.deployment_config.bin_dir << "/"
+        LM_LOG_ERROR() << "resizeSharedMemory failed:" << config.deployment_config.bin_dir << "/"
                        << config.component_properties.binary_name
                        << "Unable to set size of shared memory file descriptor. Error:" << errno_message(errno);
         return false;
@@ -413,7 +498,16 @@ OsalReturnType ProcessLauncher::setSchedulingAndSecurity(const configuration::Sa
         sch_param.sched_priority = sched_get_priority_max(config.scheduling_policy);
     }
 
-    if (-1 == sched_setscheduler(0, config.scheduling_policy, &sch_param))
+#if defined(__linux__)
+    // lisa-libc (musl) implements sched_setscheduler() as a stub that always fails with ENOSYS, which
+    // made every child exit before execve(). The raw syscall (119) is allowed for HI applications and,
+    // in the single-threaded child, has the intended per-process effect.
+    const long scheduler_result = ::syscall(SYS_sched_setscheduler, 0, config.scheduling_policy, &sch_param);
+#else
+    const int scheduler_result = sched_setscheduler(0, config.scheduling_policy, &sch_param);
+#endif
+
+    if (-1 == scheduler_result)
     {
         static_cast<void>(signal_safe_log_errno(errno, "sched_setscheduler() failed"));
         retval = OsalReturnType::kFail;
@@ -454,7 +548,7 @@ OsalReturnType ProcessLauncher::setSchedulingAndSecurity(const configuration::Sa
 }
 
 /// @details The implementation should be async signal safe.
-void ProcessLauncher::handleChildProcess(ChildProcessConfig& param)
+void ProcessLauncher::handleChildProcess(ChildProcessConfig& param, const char* const* argv, char* const* envp)
 {
     handleComms(param);
 
@@ -467,34 +561,20 @@ void ProcessLauncher::handleChildProcess(ChildProcessConfig& param)
     implementMemoryResourceLimits(param.config.deployment_config.sandbox);
     changeSecurityPolicy(param.config.deployment_config.sandbox);
 
-    // Build executable path
-    std::string executable_path =
-        param.config.deployment_config.bin_dir + "/" + param.config.component_properties.binary_name;
-
-    // Build argv array - note: must be null-terminated
-    std::array<const char*, kArgvArraySize> argv{};
-    size_t arg_idx = 0;
-    argv[arg_idx++] = executable_path.c_str();
-    for (const auto& arg : param.config.component_properties.process_arguments)
-    {
-        if (arg_idx < kArgvArraySize - 1)
-        {
-            argv[arg_idx++] = arg.c_str();
-        }
-    }
-    argv[arg_idx] = nullptr;
-
-    // Get envp from Environment - it already provides a null-terminated array
-    char* const* envp = param.config.deployment_config.environmental_variables.envp();
+    // launch_manager blocks its termination signals in all threads and polls them instead of
+    // installing handlers (see ProcessGroupManager::blockTerminationSignals()). The signal mask
+    // survives execve(), so start the application with an empty mask, as it would have had before.
+    sigset_t no_signals;
+    static_cast<void>(sigemptyset(&no_signals));
+    static_cast<void>(sigprocmask(SIG_SETMASK, &no_signals, nullptr));
 
     // Finally, execute the process, passing all the arguments and environment variables
 
     // RULECHECKER_comment(1, 1, check_pointer_qualifier_cast_const, "Remove const for standard library with char type
     // arguments.", true);
-    if (-1 == execve(argv[0], const_cast<char* const*>(argv.data()), envp))
+    if (-1 == execve(argv[0], const_cast<char* const*>(argv), envp))
     {
-        static_cast<void>(
-            signal_safe_log_errno(errno, "execve failed: Unable to execute the ", executable_path, " app."));
+        static_cast<void>(signal_safe_log_errno(errno, "execve failed: Unable to execute the ", argv[0], " app."));
         sysexit(EXIT_FAILURE);
     }
 }
@@ -618,25 +698,17 @@ OsalReturnType ProcessLauncher::waitForkRunning(IpcCommsP sync, std::chrono::mil
         result = sync->send_sync_.timedWait(std::chrono::milliseconds(100));
     }
 
-    // We are not interested in the result of msync, just whether it worked or not.
-    // If it did not work, the child process has probably crashed and corrupted the shared memory
-    // so we should not try to deinitialize the semaphores.
-    // mincore would be more appropriate here, but is not available on QNX
-    if (msync(sync.get(), sizeof(IpcCommsSync), MS_ASYNC) == 0)
+    // HI application PoC: the msync() probe that used to guard this block is gone, because msync
+    // (syscall 227) is not allowed by MoniLisa. It only protected against a crashed child that had
+    // corrupted the shared memory. deinit() is sem_destroy(), which neither lisa-libc (musl) nor glibc
+    // implement with a syscall or a memory access that could fault, so calling it unconditionally is safe.
+    if (sync->send_sync_.deinit() != OsalReturnType::kSuccess)
     {
-        if (sync->send_sync_.deinit() != OsalReturnType::kSuccess)
-        {
-            LM_LOG_WARN() << "Failed to deinitialize send_sync semaphore.";
-        }
-        if (sync->reply_sync_.deinit() != OsalReturnType::kSuccess)
-        {
-            LM_LOG_WARN() << "Failed to deinitialize reply_sync semaphore.";
-        }
+        LM_LOG_WARN() << "Failed to deinitialize send_sync semaphore.";
     }
-    else
+    if (sync->reply_sync_.deinit() != OsalReturnType::kSuccess)
     {
-        LM_LOG_WARN() << "Skipping semaphore deinitialization - shared memory region appears invalid: "
-                      << errno_message(errno);
+        LM_LOG_WARN() << "Failed to deinitialize reply_sync semaphore.";
     }
 
     return result;

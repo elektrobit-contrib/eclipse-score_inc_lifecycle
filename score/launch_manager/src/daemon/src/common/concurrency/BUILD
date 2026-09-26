@@ -24,6 +24,7 @@ cc_library(
         "//score/launch_manager/src/daemon/src/common:constants",
         "//score/launch_manager/src/daemon/src/common:log",
         "//score/launch_manager/src/daemon/src/process_group_manager/details:icomponent_controller",
+        "@score_baselibs//score/language/futurecpp",
     ],
 )
 
@@ -94,8 +95,17 @@ cc_library(
     visibility = ["//score:__subpackages__"],
     deps = [
         ":fixed_size_queue",
+        ":spin_mutex",
         "@score_baselibs//score/language/futurecpp",
     ],
+)
+
+cc_library(
+    name = "spin_mutex",
+    hdrs = ["spin_mutex.hpp"],
+    include_prefix = "score/mw/launch_manager/common/concurrency",
+    strip_include_prefix = "/score/launch_manager/src/daemon/src/common/concurrency",
+    visibility = ["//score:__subpackages__"],
 )
 
 lm_cc_test(

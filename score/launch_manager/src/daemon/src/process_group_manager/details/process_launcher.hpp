@@ -20,7 +20,7 @@
 namespace score::mw::lifecycle::internal::osal
 {
 
-/// @brief POSIX implementation of IProcess, managing child processes via fork/exec.
+/// @brief POSIX implementation of IProcess, managing child processes via clone/exec (fork/exec on non-Linux).
 class ProcessLauncher final : public IProcess
 {
   public:
@@ -69,9 +69,12 @@ class ProcessLauncher final : public IProcess
         int& fd,
         const score::mw::lifecycle::internal::configuration::ComponentConfig& config);
 
-    /// @brief Handles the execution of the child process after forking.
+    /// @brief Handles the execution of the child process after clone()/fork().
+    /// @details Must be async signal safe and must not allocate (see startProcess()).
     /// @param[in] param Reference to child process configuration.
-    void handleChildProcess(ChildProcessConfig& param);
+    /// @param[in] argv Null-terminated argument vector, prepared by the parent; argv[0] is the executable.
+    /// @param[in] envp Null-terminated environment vector, prepared by the parent.
+    void handleChildProcess(ChildProcessConfig& param, const char* const* argv, char* const* envp);
 
     /// @brief Sets up all the scheduling and security parameters described in the config, for the current process.
     /// @param config the configuration to use

@@ -31,7 +31,10 @@ cc_library(
     include_prefix = "score/mw/launch_manager/osal",
     strip_include_prefix = "/score/launch_manager/src/daemon/src/osal",
     visibility = ["//score:__subpackages__"],
-    deps = [":return_types"],
+    deps = [
+        ":return_types",
+        "@score_baselibs//score/language/futurecpp",
+    ],
 )
 
 cc_library(
@@ -48,6 +51,7 @@ cc_library(
         ":ifile_waiter",
         ":return_types",
         "//score/launch_manager/src/daemon/src/configuration:component_config",
+        "@score_baselibs//score/language/futurecpp",
         "@score_baselibs//score/language/safecpp/string_view:zstring_view",
         "@score_baselibs//score/os:errno",
         "@score_baselibs//score/os:stat",
@@ -167,6 +171,7 @@ cc_library(
         "ipc_comms.hpp",
         "return_types.hpp",
         "semaphore.hpp",
+        "shm_resize.hpp",
     ],
     include_prefix = "score/mw/launch_manager/osal",
     strip_include_prefix = "/score/launch_manager/src/daemon/src/osal",

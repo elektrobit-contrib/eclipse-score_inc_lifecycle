@@ -165,7 +165,7 @@ bool Graph::setState(const GraphState new_state)
 
     if (new_state == GraphState::kSuccess)
     {
-        auto request_end_time = std::chrono::steady_clock::now();
+        auto request_end_time = score::cpp::compat::steady_clock::now();
         auto timeDiff = std::chrono::duration_cast<std::chrono::milliseconds>(request_end_time - getRequestStartTime());
         LM_LOG_INFO() << "Completed the request for PG" << getProcessGroupName() << "to State" << getProcessGroupState()
                       << "in" << timeDiff.count() << "ms";
@@ -268,7 +268,7 @@ bool Graph::startTransition(IdentifierHash pg_state)
     LM_LOG_DEBUG() << "Graph starting transition to" << pg_state;
     IdentifierHash old_state_name;
     {
-        std::lock_guard<std::mutex> lock(requested_state_mutex_);
+        std::lock_guard<SpinMutex> lock(requested_state_mutex_);
         old_state_name = requested_state_.pg_state_name_;
         requested_state_.pg_state_name_ = pg_state;
     }
@@ -323,7 +323,7 @@ bool Graph::startTransitionToOffState()
 
 bool Graph::isTransitioningToOff() const
 {
-    std::lock_guard<std::mutex> lock(requested_state_mutex_);
+    std::lock_guard<SpinMutex> lock(requested_state_mutex_);
     return (getState() == GraphState::kInTransition) && (requested_state_.pg_state_name_ == off_state_);
 }
 
@@ -516,7 +516,7 @@ GraphState Graph::getState() const
 
 IdentifierHash Graph::getProcessGroupState()
 {
-    std::lock_guard<std::mutex> lock(requested_state_mutex_);
+    std::lock_guard<SpinMutex> lock(requested_state_mutex_);
     return requested_state_.pg_state_name_;
 }
 
@@ -623,10 +623,10 @@ std::string_view Graph::toString(GraphState state)
 
 void Graph::setRequestStartTime()
 {
-    request_start_time_ = std::chrono::steady_clock::now();
+    request_start_time_ = score::cpp::compat::steady_clock::now();
 }
 
-std::chrono::time_point<std::chrono::steady_clock> Graph::getRequestStartTime()
+score::cpp::compat::steady_clock::time_point Graph::getRequestStartTime()
 {
     return request_start_time_;
 }

@@ -20,9 +20,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <thread>
 #include <type_traits>
 #include <utility>
+
+#include <score/thread_compat.hpp>
 
 #include "concurrency_error_domain.hpp"
 #include "score/mw/launch_manager/common/concurrency/details/helgrind_annotations.hpp"
@@ -205,7 +206,7 @@ class MPMCConcurrentQueue
 
         while (slot.turn.load(std::memory_order_acquire) != expected_turn)
         {
-            std::this_thread::yield();
+            score::cpp::compat::this_thread::yield();
             // small spin, only fires if a prior producer claimed this slot but
             // was preempted before completing its write and a full turn
             // happened, should rarely happen
@@ -256,7 +257,7 @@ class MPMCConcurrentQueue
 
         while (slot.turn.load(std::memory_order_acquire) != expected_turn)
         {
-            std::this_thread::yield();
+            score::cpp::compat::this_thread::yield();
             // small spin, only fires if a prior producer claimed this slot but
             // was preempted before completing its write and a full turn
             // happened, should rarely happen

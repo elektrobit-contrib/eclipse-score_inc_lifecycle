@@ -18,6 +18,8 @@
 
 #include <cstring>
 
+#include <score/exception_compat.hpp>
+
 #include "score/mw/launch_manager/alive_monitor/details/timers/Timers_OsClock.hpp"
 
 namespace score::mw::lifecycle
@@ -43,7 +45,7 @@ void AliveImpl::connectToPhmDaemon(void) noexcept(false)
     if (ipc_path_res == std::nullopt)
     {
         LM_LOG_ERROR() << "Failed to load interface path for Alive instance (" << k_instanceSpecifierPath << ")";
-        throw std::runtime_error("Failed to get interface path");
+        SCORE_CPP_THROW(std::runtime_error("Failed to get interface path"));
     }
     CheckpointIpcClient::EIpcInitResult initResult{ipcClient->init(ipc_path_res.value())};
     if (initResult == CheckpointIpcClient::EIpcInitResult::kOk)

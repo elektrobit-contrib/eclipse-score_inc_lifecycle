@@ -17,6 +17,8 @@
 #include <iostream>
 #include <memory>
 
+#include <score/exception_compat.hpp>
+
 #include "score/mw/launch_manager/alive_monitor/details/daemon/AliveMonitorImpl.hpp"
 #include "score/mw/launch_manager/common/log.hpp"
 #include "score/mw/launch_manager/configuration/flatbuffer_config_loader.hpp"
@@ -107,6 +109,10 @@ void reserveFD(int fd)
 // coverity[autosar_cpp14_a15_3_3_violation:FALSE] Only logging occurs outside the try-catch enclosing main().
 int main(int argc, const char* argv[])
 {
+    // Must come before anything can create a thread (logging backend, alive monitor, worker pool),
+    // see ProcessGroupManager::initialize() for why launch_manager does not use signal handlers.
+    ProcessGroupManager::blockTerminationSignals();
+
     const char* config_path = "etc/launch_manager_config.bin";
     int opt;
     while ((opt = getopt(argc, const_cast<char**>(argv), "c:h")) != -1)
@@ -139,7 +145,7 @@ int main(int argc, const char* argv[])
 
     int exit_code = EXIT_FAILURE;
 
-    try
+    SCORE_CPP_TRY
     {
         /// @todo Check that we're not already running
 
@@ -198,7 +204,7 @@ int main(int argc, const char* argv[])
             process_group_manager.reset();
         }
     }
-    catch (...)
+    SCORE_CPP_CATCH_ALL
     {
         exit_code = EXIT_FAILURE;
     }

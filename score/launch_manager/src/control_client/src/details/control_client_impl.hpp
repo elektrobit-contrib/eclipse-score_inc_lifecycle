@@ -14,6 +14,7 @@
 #ifndef CONTROL_CLIENT_IMPL_H_
 #define CONTROL_CLIENT_IMPL_H_
 
+#include <score/thread_compat.hpp>
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -159,7 +160,7 @@ class ControlClientImpl final
     static bool instance_created_;
 
     /// @brief Protect instance creation in multi-threaded scenarios.
-    static std::mutex instance_creation_mutex_;
+    static score::cpp::compat::mutex instance_creation_mutex_;
 
     /// @brief callback that ControlClient instance ask us to invoke when there is a problem with PG
     std::function<void(const score::mw::lifecycle::ExecutionErrorEvent&)> undefined_state_callback_;
@@ -187,7 +188,7 @@ class ControlClientImpl final
     /// Asynchronous nature of ControlClient API means responses to ControlClient requests, will arrive at
     /// a random point in future. For this reason a background thread is needed to monitor response_ link,
     /// this way we can deliver answers when they arrive from LCM.
-    std::unique_ptr<std::thread> ipc_response_thread_;
+    std::unique_ptr<score::cpp::compat::thread> ipc_response_thread_;
 
     /// @brief Synchronization variable used to manage lifetime of ipc_response_thread_
     /// As long as ipc_response_thread_running_ is set to true,

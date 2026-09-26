@@ -15,7 +15,6 @@
 #define CONTROL_CLIENT_CHANNEL_HPP_INCLUDED
 
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <string_view>
 
@@ -256,9 +255,10 @@ class ControlClientChannel final
   private:
     /// @brief Ensure that the ControlClientChannel was setup properly before
     /// accessing it
-    static bool is_initialized_;
-    static std::condition_variable init_cv_;
-    static std::mutex init_mutex_;
+    /// @details EB corbos Linux for Safety Applications (HI application) PoC: an atomic flag that
+    /// getControlClientChannel() polls, instead of a mutex + condition variable, because those block
+    /// in the futex syscall, which MoniLisa does not allow for HI applications.
+    static std::atomic_bool is_initialized_;
 
     /// @brief Copy of parent pointer when created from an `IpcCommsSync` object
     /// @details When a `ControlClientChannel` is created by Launch Manager, we do so by using

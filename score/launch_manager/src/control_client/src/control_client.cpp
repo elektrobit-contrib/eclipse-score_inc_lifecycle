@@ -13,6 +13,7 @@
 
 #include "score/concurrency/future/interruptible_future.h"
 #include "score/concurrency/future/interruptible_promise.h"
+#include "score/exception_compat.hpp"
 
 #include "score/mw/launch_manager/common/identifier_hash.hpp"
 #include "score/mw/lifecycle/control_client/details/control_client_impl.hpp"
@@ -40,11 +41,11 @@ ControlClient::ControlClient() noexcept
         []([[maybe_unused]] const score::mw::lifecycle::ExecutionErrorEvent& event) {
         };
 
-    try
+    SCORE_CPP_TRY
     {
         control_client_impl_ = std::make_unique<ControlClientImpl>(undefinedStateCallback);
     }
-    catch (...)
+    SCORE_CPP_CATCH_ALL
     {
         control_client_impl_ = nullptr;
     }

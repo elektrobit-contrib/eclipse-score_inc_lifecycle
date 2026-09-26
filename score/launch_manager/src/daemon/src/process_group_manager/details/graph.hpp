@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "score/mw/launch_manager/common/concurrency/mpmc_concurrent_queue.hpp"
+#include "score/mw/launch_manager/common/concurrency/spin_mutex.hpp"
 #include "score/mw/launch_manager/common/identifier_hash.hpp"
 #include "score/mw/launch_manager/configuration/config.hpp"
 #include "score/mw/launch_manager/control/control_client_channel.hpp"
@@ -40,6 +41,7 @@
 #include "score/mw/launch_manager/process_group_manager/details/transition.hpp"
 #include "score/mw/launch_manager/process_group_manager/iprocess.hpp"
 #include <score/stop_token.hpp>
+#include <score/thread_compat.hpp>
 
 namespace score::mw::lifecycle::internal
 {
@@ -286,7 +288,7 @@ class Graph final
     void setRequestStartTime();
 
     /// @return The timestamp recorded at the start of the current state transition request.
-    std::chrono::time_point<std::chrono::steady_clock> getRequestStartTime();
+    score::cpp::compat::steady_clock::time_point getRequestStartTime();
 
     /// @brief For forced shutdown, kill all leftover processes
     void forceKillProcesses();
@@ -356,7 +358,8 @@ class Graph final
     ProcessGroupStateID requested_state_{};
 
     /// @brief Mutex protecting concurrent access to requested_state_.pg_state_name_.
-    mutable std::mutex requested_state_mutex_{};
+    /// @details SpinMutex: std::mutex would block in futex, not allowed for HI apps (see spin_mutex.hpp).
+    mutable SpinMutex requested_state_mutex_{};
 
     /// @brief Config pointer to set up graph nodes
     GraphConfig& configuration_;
@@ -395,7 +398,7 @@ class Graph final
     const IdentifierHash off_state_{"Off"};
 
     /// @brief Stores the timestamp based on the system clock when starting a request
-    std::chrono::time_point<std::chrono::steady_clock> request_start_time_{};
+    score::cpp::compat::steady_clock::time_point request_start_time_{};
 
     /// @brief Stop token generator for transitions.
     score::cpp::stop_source stop_source_;

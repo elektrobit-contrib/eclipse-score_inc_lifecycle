@@ -13,7 +13,8 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <thread>
+
+#include <score/thread_compat.hpp>
 
 #include "score/mw/launch_manager/process_group_manager/details/safe_process_map.hpp"
 
@@ -232,7 +233,7 @@ int32_t SafeProcessMap::search(osal::ProcessID key, ProcessInfoData data)
 
             while (root == LOCKED_INDEX)
             {
-                std::this_thread::yield();
+                score::cpp::compat::this_thread::yield();
                 root = tree_root_.exchange(LOCKED_INDEX);
             }
             current_ = root;
@@ -282,7 +283,7 @@ int32_t SafeProcessMap::search(osal::ProcessID key, ProcessInfoData data)
             if (-2 == ret_value)
             {
                 // allow another thread to run to resolve the anomaly
-                std::this_thread::yield();
+                score::cpp::compat::this_thread::yield();
             }
             else if (target.component_)
             {

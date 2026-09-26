@@ -14,6 +14,7 @@
 #include <iostream>
 
 #include <score/assert.hpp>
+#include <score/exception_compat.hpp>
 
 #include "score/mw/launch_manager/alive_monitor/details/daemon/AliveMonitorImpl.hpp"
 #include "score/mw/launch_manager/alive_monitor/details/daemon/PhmDaemon.hpp"
@@ -31,7 +32,7 @@ AliveMonitorImpl::AliveMonitorImpl(
 
 bool AliveMonitorImpl::init() noexcept
 {
-    try
+    SCORE_CPP_TRY
     {
         m_osClock.startMeasurement();
 
@@ -49,11 +50,11 @@ bool AliveMonitorImpl::init() noexcept
             LM_LOG_ERROR() << "AliveMonitor: Initialization failed with error code:" << static_cast<int>(initResult);
         }
     }
-    catch (const std::exception& e)
+    SCORE_CPP_CATCH(std::exception, e)
     {
         std::cerr << "AliveMonitor: Initialization failed due to standard exception: " << e.what() << ".\n";
     }
-    catch (...)
+    SCORE_CPP_CATCH_ALL
     {
         std::cerr << "AliveMonitor: Initialization failed due to exception!\n";
     }
@@ -63,7 +64,7 @@ bool AliveMonitorImpl::init() noexcept
 
 void AliveMonitorImpl::startMonitoring() noexcept
 {
-    alive_monitor_thread_ = std::thread([this]() {
+    alive_monitor_thread_ = score::cpp::compat::thread([this]() {
         threadFn(stop_thread_);
     });
 }

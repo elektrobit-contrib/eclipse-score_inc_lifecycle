@@ -13,7 +13,8 @@
 
 #include <cerrno>
 #include <chrono>
-#include <thread>
+
+#include <score/thread_compat.hpp>
 
 #include "score/mw/launch_manager/osal/semaphore.hpp"
 
@@ -56,7 +57,7 @@ OsalReturnType Semaphore::timedWait(std::chrono::milliseconds delay)
 
     // Calculate when the timeout will be reached. This avoids accumulating
     // errors because `sleep_for` may block for longer than requested.
-    const auto deadline = std::chrono::steady_clock::now() + delay;
+    const auto deadline = score::cpp::compat::steady_clock::now() + delay;
 
     while (true)
     {
@@ -69,10 +70,10 @@ OsalReturnType Semaphore::timedWait(std::chrono::milliseconds delay)
                 continue;
 
             case (EAGAIN):
-                if (std::chrono::steady_clock::now() >= deadline)
+                if (score::cpp::compat::steady_clock::now() >= deadline)
                     return OsalReturnType::kTimeout;
 
-                std::this_thread::sleep_for(resolution);
+                score::cpp::compat::this_thread::sleep_for(resolution);
                 continue;
 
             default:
@@ -95,14 +96,34 @@ OsalReturnType Semaphore::post()
 
 OsalReturnType Semaphore::wait()
 {
-    OsalReturnType result = OsalReturnType::kFail;
+    // EB corbos Linux for Safety Applications (HI application) PoC: never block in sem_wait().
+    // A sem_wait() on an empty semaphore sleeps in futex(FUTEX_WAIT), and futex (syscall 98) is
+    // not on MoniLisa's syscall allowlist. Poll with sem_trywait() + a short sleep (nanosleep is
+    // allowed) instead, like timedWait() already does. musl's sem_post() only issues a futex wake
+    // when a waiter has set the semaphore's waiter bit, which only a blocking sem_wait() or
+    // sem_timedwait() does. So sem_post() stays futex-free as long as nobody else, including a child
+    // process sharing the semaphore, blocks in sem_wait() on it.
+    // Cost: up to 2 ms extra wake-up latency and a few wake-ups per second while idle.
+    const auto resolution = std::chrono::milliseconds(2U);
 
-    if (sem_wait(&sem_) == 0)
+    while (true)
     {
-        result = OsalReturnType::kSuccess;
-    }
+        if (sem_trywait(&sem_) == 0)
+            return OsalReturnType::kSuccess;
 
-    return result;
+        switch (errno)
+        {
+            case (EINTR):
+                continue;
+
+            case (EAGAIN):
+                score::cpp::compat::this_thread::sleep_for(resolution);
+                continue;
+
+            default:
+                return osal::OsalReturnType::kFail;
+        }
+    }
 }
 
 }  // namespace score::mw::lifecycle::internal::osal

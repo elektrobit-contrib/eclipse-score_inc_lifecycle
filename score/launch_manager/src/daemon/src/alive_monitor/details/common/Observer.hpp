@@ -114,7 +114,9 @@ class Observable
         {
             // We can be sure that *this is of type Type_Observable, anything else would be a programming error.
             // The runtime checks performed by dynamic_cast are not necessary.
+#if defined(__cpp_rtti) || defined(__GXX_RTTI)
             SCORE_LANGUAGE_FUTURECPP_ASSERT_PRD((dynamic_cast<Type_Observable*>(this)) != NULL);
+#endif
             observer->updateData(static_cast<Type_Observable&>(*this));
         }
     }

@@ -15,7 +15,8 @@
 
 #include <atomic>
 #include <memory>
-#include <thread>
+
+#include <score/thread_compat.hpp>
 
 #include "score/mw/launch_manager/alive_monitor/IAliveMonitor.hpp"
 #include "score/mw/launch_manager/alive_monitor/details/daemon/PhmDaemon.hpp"
@@ -73,7 +74,7 @@ class AliveMonitorImpl : public IAliveMonitor
     /// @brief Parameters for alive supervision.
     AliveSupervisionConfig config_;
     /// @brief Thread in which the alive monitor shall run.
-    std::thread alive_monitor_thread_{};
+    score::cpp::compat::thread alive_monitor_thread_{};
     /// @brief If true, exit the alive monitor thread's loop.
     std::atomic_bool stop_thread_{false};
     /// @brief The number of components that require alive supervision.

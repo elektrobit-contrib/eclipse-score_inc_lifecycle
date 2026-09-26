@@ -48,6 +48,7 @@ inline score::mw::log::Logger& _getLmLogger() noexcept
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace score::mw::lifecycle::internal
@@ -68,15 +69,15 @@ inline LogLevel GetLevelFromEnv()
     if (const char* levelStr = std::getenv("LC_STDOUT_LOG_LEVEL"))
     {
         std::string_view levelSv{levelStr};
-        int logLevelTmp;
-        try
-        {
-            logLevelTmp = std::stoi(levelSv.data());
-        }
-        catch (...)
+        // strtol instead of std::stoi: no exceptions with -fno-exceptions (HI applications).
+        char* parse_end{nullptr};
+        const long parsed{std::strtol(levelSv.data(), &parse_end, 10)};
+        if ((parse_end == levelSv.data()) || (parsed < static_cast<long>(std::numeric_limits<int>::min())) ||
+            (parsed > static_cast<long>(std::numeric_limits<int>::max())))
         {
             return LogLevel::kInfo;
         }
+        const int logLevelTmp{static_cast<int>(parsed)};
 
         if (logLevelTmp >= static_cast<int>(LogLevel::kFatal) && logLevelTmp <= static_cast<int>(LogLevel::kVerbose))
         {

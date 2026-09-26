@@ -10,11 +10,11 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
+#include <score/thread_compat.hpp>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <iostream>
-#include <thread>
 
 #include "control.hpp"
 #include "ipc_dropin/socket.hpp"
@@ -67,7 +67,7 @@ int main()
                                                           }});
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        score::cpp::compat::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
     return EXIT_SUCCESS;

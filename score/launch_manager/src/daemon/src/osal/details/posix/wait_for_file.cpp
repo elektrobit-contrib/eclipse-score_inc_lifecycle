@@ -14,7 +14,8 @@
 #include <algorithm>
 #include <chrono>
 #include <string_view>
-#include <thread>
+
+#include <score/thread_compat.hpp>
 
 #include "score/os/errno.h"
 #include "score/os/stat.h"
@@ -36,7 +37,7 @@ OsalReturnType FileWaiter::waitForFile(
     // able to check the stop_token between stat calls.
 
     const bool wait_for_existence = (condition == configuration::FileExistenceState::Exists);
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto deadline = score::cpp::compat::steady_clock::now() + timeout;
 
     while (true)
     {
@@ -75,7 +76,7 @@ OsalReturnType FileWaiter::waitForFile(
             }
         }
 
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = score::cpp::compat::steady_clock::now();
         if (now >= deadline)
         {
             return OsalReturnType::kTimeout;
@@ -83,7 +84,8 @@ OsalReturnType FileWaiter::waitForFile(
 
         // never sleep past the deadline
         const auto remaining = deadline - now;
-        std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(poll_interval, remaining));
+        score::cpp::compat::this_thread::sleep_for(
+            std::min<score::cpp::compat::steady_clock::duration>(poll_interval, remaining));
     }
 }
 

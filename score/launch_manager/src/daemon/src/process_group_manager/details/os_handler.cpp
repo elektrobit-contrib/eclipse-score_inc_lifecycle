@@ -37,7 +37,7 @@ void OsHandler::run(void)
             // This process has no children to wait for at present,
             // or the wait was interrupted by a signal.
             // Wait a while to stop this thread from hogging cpu time
-            std::this_thread::sleep_for(OS_HANDLER_LOOP_DELAY);
+            score::cpp::compat::this_thread::sleep_for(OS_HANDLER_LOOP_DELAY);
         }
     }
 }

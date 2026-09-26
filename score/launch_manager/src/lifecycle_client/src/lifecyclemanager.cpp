@@ -20,7 +20,6 @@
 #include <cstdlib>
 
 #include <score/utility.hpp>
-#include <thread>
 
 namespace
 {
@@ -133,7 +132,7 @@ bool score::mw::lifecycle::LifeCycleManager::initialize_internal()
         return false;
     }
     // only start thread if everything was ok
-    m_signal_handler_thread = std::thread(&LifeCycleManager::handle_signal, this);  // LCOV_EXCL_BR_LINE
+    m_signal_handler_thread = score::cpp::compat::thread(&LifeCycleManager::handle_signal, this);  // LCOV_EXCL_BR_LINE
     return true;
 }
 

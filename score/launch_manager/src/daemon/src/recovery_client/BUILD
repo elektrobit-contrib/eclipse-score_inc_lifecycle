@@ -43,6 +43,7 @@ cc_library(
     ],
     deps = [
         ":irecovery_client",
+        "//score/launch_manager/src/daemon/src/common/concurrency:spin_mutex",
     ],
 )
 

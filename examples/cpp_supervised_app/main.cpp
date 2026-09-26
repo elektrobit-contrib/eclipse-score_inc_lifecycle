@@ -19,7 +19,6 @@
 #include <iostream>
 
 #ifdef __linux__
-#include <linux/prctl.h>
 #include <sys/prctl.h>
 #endif
 
@@ -27,7 +26,7 @@
 #include <score/mw/health/health_monitor.h>
 #include <score/mw/lifecycle/report_running.h>
 #include <score/mw/log/rust/stdout_logger_init.h>
-#include <thread>
+#include <score/thread_compat.hpp>
 
 /// @brief CLI configuration options for the demo_application process
 struct Config
@@ -162,7 +161,7 @@ int main(int argc, char** argv)
 
             auto deadline_guard = deadline_res.value().start();
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(config->delayInMs));
+            score::cpp::compat::this_thread::sleep_for(std::chrono::milliseconds(config->delayInMs));
 
             // deadline_guard.stop(); // Optional, will be stopped automatically when going out of scope - this way we
             // dont check Result from start() call
@@ -171,7 +170,7 @@ int main(int argc, char** argv)
 
     while (stopReportingCheckpoints && !exitRequested)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        score::cpp::compat::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
     return EXIT_SUCCESS;

@@ -57,5 +57,6 @@ cc_binary(
         "//externals/ipc_dropin",
         "//score/launch_manager:control_cc",
         "//score/launch_manager:lifecycle_cc",
+        "@score_baselibs//score/language/futurecpp",
     ],
 )

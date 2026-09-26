@@ -29,6 +29,7 @@ cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         "//score/launch_manager:lifecycle_cc",
+        "@score_baselibs//score/language/futurecpp",
         "@score_baselibs//score/mw/log",
     ],
 )

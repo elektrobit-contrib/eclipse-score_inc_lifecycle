@@ -15,27 +15,31 @@
 #define MPSC_BOUNDED_QUEUE_HPP_INCLUDED
 
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "concurrency_error_domain.hpp"
 #include "score/mw/launch_manager/common/concurrency/fixed_size_queue.hpp"
+#include "score/mw/launch_manager/common/concurrency/spin_mutex.hpp"
 
 #include <score/assert.hpp>
 #include <score/expected.hpp>
+#include <score/thread_compat.hpp>
 
 namespace score::mw::lifecycle::internal
 {
 
 /// @brief Fixed-capacity queue for the multi-producer / single-consumer case,
-///        built on a plain std::mutex + std::condition_variable rather than a lock-free scheme.
+///        built on a plain lock rather than a lock-free scheme.
 /// @details Unlike MPMCConcurrentQueue, T does not need to be default-constructible: slots are
 ///          std::optional<T>, emplaced/reset under the lock rather than pre-constructed in place.
+///          EB corbos Linux for Safety Applications (HI application) PoC: the lock is a SpinMutex
+///          and wait() polls instead of using std::condition_variable, because both std::mutex and
+///          std::condition_variable block in the futex syscall, which MoniLisa does not allow for
+///          HI applications. See spin_mutex.hpp.
 /// @warning Only one thread shall call wait()/tryPop(). Multiple threads can call push() concurrently.
 /// @warning push() never blocks: if the queue is full, it returns ConcurrencyErrc::kOverflow.
 template <typename T>
@@ -85,22 +89,31 @@ class MpscBoundedQueue
     ///         ConcurrencyErrc::kStopped if the queue has been stopped.
     [[nodiscard]] score::cpp::expected_blank<ConcurrencyErrc> wait(std::chrono::milliseconds timeout)
     {
-        std::unique_lock lock(mutex_);
-        SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(ensure_single_consumer(), "Only a single consumer thread is allowed.");
+        const auto deadline = score::cpp::compat::steady_clock::now() + timeout;
 
-        const bool has_item = not_empty_cv_.wait_for(lock, timeout, [this] {
-            return queue_.size() > 0U || stopped_;
-        });
+        while (true)
+        {
+            {
+                std::lock_guard lock(mutex_);
+                SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
+                    ensure_single_consumer(), "Only a single consumer thread is allowed.");
 
-        if (stopped_)
-        {
-            return score::cpp::make_unexpected(ConcurrencyErrc::kStopped);
+                if (stopped_)
+                {
+                    return score::cpp::make_unexpected(ConcurrencyErrc::kStopped);
+                }
+                if (queue_.size() > 0U)
+                {
+                    return {};
+                }
+            }
+
+            if (score::cpp::compat::steady_clock::now() >= deadline)
+            {
+                return score::cpp::make_unexpected(ConcurrencyErrc::kTimeout);
+            }
+            score::cpp::compat::this_thread::sleep_for(kPollInterval);
         }
-        if (!has_item)
-        {
-            return score::cpp::make_unexpected(ConcurrencyErrc::kTimeout);
-        }
-        return {};
     }
 
     /// @brief Non-blocking pop. Never waits, regardless of whether the queue has been stopped, so
@@ -108,23 +121,20 @@ class MpscBoundedQueue
     /// @return The next item if any is available right now, or std::nullopt if empty.
     std::optional<T> tryPop()
     {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(mutex_);
         SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(ensure_single_consumer(), "Only a single consumer thread is allowed.");
 
         return queue_.tryPop();
     }
 
-    /// @brief Permanently marks the queue stopped and wakes every thread currently blocked in
-    ///        wait(). After this call, push() and wait() always return
+    /// @brief Permanently marks the queue stopped. A thread currently in wait() notices this on its
+    ///        next poll. After this call, push() and wait() always return
     ///        ConcurrencyErrc::kStopped. tryPop() is unaffected and continues to drain any
     ///        queued items.
     void stop()
     {
-        {
-            std::lock_guard lock(mutex_);
-            stopped_ = true;
-        }
-        not_empty_cv_.notify_all();
+        std::lock_guard lock(mutex_);
+        stopped_ = true;
     }
 
   private:
@@ -138,17 +148,17 @@ class MpscBoundedQueue
     /// @brief Checks whether the consumer thread id is unchanged
     [[nodiscard]] bool ensure_single_consumer()
     {
-        if (consumer_thread_id_ == std::thread::id{})
+        if (consumer_thread_id_ == score::cpp::compat::thread::id{})
         {
-            consumer_thread_id_ = std::this_thread::get_id();
+            consumer_thread_id_ = score::cpp::compat::this_thread::get_id();
         }
-        return consumer_thread_id_ == std::this_thread::get_id();
+        return consumer_thread_id_ == score::cpp::compat::this_thread::get_id();
     }
 
     template <typename U>
     [[nodiscard]] score::cpp::expected_blank<ConcurrencyErrc> push_impl(U&& item)
     {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(mutex_);
 
         if (stopped_)
         {
@@ -160,20 +170,19 @@ class MpscBoundedQueue
             return score::cpp::make_unexpected(ConcurrencyErrc::kOverflow);
         }
 
-        lock.unlock();
-        not_empty_cv_.notify_one();
         return {};
     }
 
-    mutable std::mutex mutex_{};
-    /// @brief Signaled by push()/stop(); waited on by wait().
-    std::condition_variable not_empty_cv_{};
+    /// @brief How often wait() checks the queue. Bounds the extra latency of an event.
+    static constexpr std::chrono::milliseconds kPollInterval{1};
+
+    mutable SpinMutex mutex_{};
     /// @brief Queue holding the elements.
     FixedSizeQueue<T> queue_;
     /// @brief True if the queue has been stopped, false otherwise.
     bool stopped_{false};
     /// @brief Consumer thread id.
-    std::thread::id consumer_thread_id_{};
+    score::cpp::compat::thread::id consumer_thread_id_{};
 };
 
 }  // namespace score::mw::lifecycle::internal

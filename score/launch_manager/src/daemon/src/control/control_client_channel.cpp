@@ -13,9 +13,9 @@
 
 #include <sys/mman.h>
 #include <cstring>
-#include <thread>
 
 #include <score/assert.hpp>
+#include <score/thread_compat.hpp>
 
 #include "control_client_channel.hpp"
 #include "score/mw/launch_manager/common/constants.hpp"
@@ -115,7 +115,7 @@ void ControlClientChannel::sendRequest(ControlClientMessage& msg)
     // Wait for acknowledgment
     while (!request_.empty_)
     {
-        std::this_thread::sleep_for(kControlClientPollingDelay);
+        score::cpp::compat::this_thread::sleep_for(kControlClientPollingDelay);
     }
 
     msg = request_.msg_;
@@ -196,10 +196,7 @@ ControlClientChannelP ControlClientChannel::initializeControlClientChannel(int f
         });
     if (result)
     {
-        std::unique_lock<std::mutex> lock(init_mutex_);
-        is_initialized_ = true;
-        lock.unlock();
-        init_cv_.notify_all();
+        is_initialized_.store(true, std::memory_order_release);
     }
     return result;
 }
@@ -207,14 +204,9 @@ ControlClientChannelP ControlClientChannel::initializeControlClientChannel(int f
 ControlClientChannelP ControlClientChannel::getControlClientChannel(osal::IpcCommsP sync)
 {
     ControlClientChannelP result = nullptr;
+    while (!is_initialized_.load(std::memory_order_acquire))
     {
-        std::unique_lock<std::mutex> lock(init_mutex_);
-        if (!is_initialized_)
-        {
-            init_cv_.wait(lock, [] {
-                return is_initialized_;
-            });
-        }
+        score::cpp::compat::this_thread::sleep_for(kControlClientPollingDelay);
     }
 
     if (sync && osal::CommsType::kControlClient == sync->comms_type_)
@@ -280,8 +272,6 @@ std::string_view ControlClientChannel::toString(ControlClientCode code)
 }
 
 osal::Semaphore* ControlClientChannel::nudgeControlClientHandler_ = nullptr;
-bool ControlClientChannel::is_initialized_ = false;
-std::condition_variable ControlClientChannel::init_cv_{};
-std::mutex ControlClientChannel::init_mutex_{};
+std::atomic_bool ControlClientChannel::is_initialized_{false};
 
 }  // namespace score::mw::lifecycle::internal

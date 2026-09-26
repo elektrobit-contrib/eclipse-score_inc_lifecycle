@@ -18,6 +18,7 @@
 #include <cstring>
 
 #include <score/assert.hpp>
+#include <score/exception_compat.hpp>
 
 #include "score/launch_manager/src/daemon/src/common/log.hpp"
 #include "score/mw/launch_manager/alive_monitor/details/factory/IPhmFactory.hpp"
@@ -46,7 +47,7 @@ bool FlatCfgFactory::createObservableEvent(
     const IdentifierHash component_id,
     ifexm::ObservableEventReader& event_reader_)
 {
-    try
+    SCORE_CPP_TRY
     {
         auto& res = events.emplace_back(component_id);
         if (event_reader_.registerObservableEvent(res, component_id))
@@ -55,7 +56,7 @@ bool FlatCfgFactory::createObservableEvent(
             return true;
         }
     }
-    catch (const std::exception& f_exception_r)
+    SCORE_CPP_CATCH(std::exception, f_exception_r)
     {
         LM_LOG_ERROR() << "Could not create Observable Events due to exception:"
                        << std::string_view{f_exception_r.what()};
@@ -90,7 +91,7 @@ bool FlatCfgFactory::createAliveIfIpc(
     const IdentifierHash component_id,
     const uid_t uid)
 {
-    try
+    SCORE_CPP_TRY
     {
         const std::string pathInterface = aliveInterfacePath(component_id);
         auto& server = servers.emplace_back();
@@ -106,7 +107,7 @@ bool FlatCfgFactory::createAliveIfIpc(
             return false;
         }
     }
-    catch (const std::exception& f_exception_r)
+    SCORE_CPP_CATCH(std::exception, f_exception_r)
     {
         LM_LOG_ERROR() << "Could not create Monitor interface IPC due to exception:"
                        << std::string_view{f_exception_r.what()};
@@ -119,7 +120,7 @@ bool FlatCfgFactory::createAliveIf(
     ifappl::CheckpointIpcServer& ipc_server,
     ifexm::ObservableEvent& event)
 {
-    try
+    SCORE_CPP_TRY
     {
         auto& interface = interfaces.emplace_back(ipc_server, ipc_server.getPath().data());
         event.attachObserver(interface);
@@ -127,7 +128,7 @@ bool FlatCfgFactory::createAliveIf(
         LM_LOG_DEBUG() << "Successfully created MonitorInterface:" << interface.getInterfaceName();
         return true;
     }
-    catch (const std::exception& f_exception_r)
+    SCORE_CPP_CATCH(std::exception, f_exception_r)
     {
         LM_LOG_ERROR() << "Could not create all necessary Monitor interfaces due to exception:"
                        << std::string_view{f_exception_r.what()};
@@ -141,7 +142,7 @@ bool FlatCfgFactory::createSupervisionCheckpoint(
     const ifexm::ObservableEvent& event,
     const IdentifierHash component_id)
 {
-    try
+    SCORE_CPP_TRY
     {
         auto& checkpoint = checkpoints.emplace_back(&event);
         interface.attachCheckpoint(checkpoint);
@@ -150,7 +151,7 @@ bool FlatCfgFactory::createSupervisionCheckpoint(
 
         return true;
     }
-    catch (const std::exception& f_exception_r)
+    SCORE_CPP_CATCH(std::exception, f_exception_r)
     {
         LM_LOG_ERROR() << "Could not create supervision worker objects, due to exception:"
                        << std::string_view{f_exception_r.what()};
@@ -166,7 +167,7 @@ bool FlatCfgFactory::createAliveSupervision(
     const IdentifierHash component_id,
     const ComponentAliveSupervision component_config)
 {
-    try
+    SCORE_CPP_TRY
     {
         auto& alive = supervisions.emplace_back(
             component_id, component_config, recovery_client, checkpoint, kDefaultAliveSupCheckpointBufferElements);
@@ -176,7 +177,7 @@ bool FlatCfgFactory::createAliveSupervision(
         LM_LOG_DEBUG() << "Successfully created alive supervision worker object:" << alive.getConfigName();
         return true;
     }
-    catch (const std::exception& f_exception_r)
+    SCORE_CPP_CATCH(std::exception, f_exception_r)
     {
         LM_LOG_ERROR() << "Could not create all necessary alive supervision "
                           "worker objects, due to exception:"

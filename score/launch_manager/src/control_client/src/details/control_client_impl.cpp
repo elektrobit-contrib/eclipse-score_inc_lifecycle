@@ -15,9 +15,9 @@
 #include <cerrno>
 #include <cstdint>
 #include <map>
-#include <thread>
 
 #include <score/assert.hpp>
+#include <score/thread_compat.hpp>
 
 #include "score/concurrency/future/interruptible_future.h"
 #include "score/concurrency/future/interruptible_promise.h"
@@ -57,7 +57,7 @@ score::concurrency::InterruptibleFuture<void> GetErrorFuture(score::mw::lifecycl
 }  // namespace
 
 bool ControlClientImpl::instance_created_{false};
-std::mutex ControlClientImpl::instance_creation_mutex_{};
+score::cpp::compat::mutex ControlClientImpl::instance_creation_mutex_{};
 
 ControlClientImpl::ControlClientImpl(
     std::function<void(const score::mw::lifecycle::ExecutionErrorEvent&)> undefinedStateCallback) noexcept
@@ -69,7 +69,7 @@ ControlClientImpl::ControlClientImpl(
       ipc_channel_{nullptr}
 {
 
-    std::unique_lock<std::mutex> lock(instance_creation_mutex_);
+    std::unique_lock<score::cpp::compat::mutex> lock(instance_creation_mutex_);
     if (instance_created_)
     {
         LM_LOG_ERROR() << "[Control Client] Only one instance of ControlClient is allowed per process.";
@@ -108,12 +108,12 @@ ControlClientImpl::ControlClientImpl(
     SCORE_LANGUAGE_FUTURECPP_ASSERT_PRD_MESSAGE(
         score::mw::lifecycle::internal::osal::OsalReturnType::kSuccess == init_result,
         "ControlClient semaphore initialization failed");
-    ipc_response_thread_ = std::make_unique<std::thread>(&ControlClientImpl::run, this);
+    ipc_response_thread_ = std::make_unique<score::cpp::compat::thread>(&ControlClientImpl::run, this);
 }
 
 ControlClientImpl::~ControlClientImpl() noexcept
 {
-    std::unique_lock<std::mutex> lock(instance_creation_mutex_);
+    std::unique_lock<score::cpp::compat::mutex> lock(instance_creation_mutex_);
     instance_created_ = false;
     ipc_response_thread_running_ = false;
 
@@ -238,7 +238,7 @@ void ControlClientImpl::run()
                 }
             }
 
-            std::this_thread::sleep_for(score::mw::lifecycle::internal::kControlClientBgThreadSleepTime);
+            score::cpp::compat::this_thread::sleep_for(score::mw::lifecycle::internal::kControlClientBgThreadSleepTime);
         }
     }
 }

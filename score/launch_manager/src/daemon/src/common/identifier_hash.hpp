@@ -22,6 +22,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "score/mw/launch_manager/common/concurrency/spin_mutex.hpp"
+
 namespace score::mw::lifecycle
 {
 
@@ -131,8 +133,10 @@ class IdentifierHash final
     static std::unordered_map<std::size_t, std::string>& get_registry();
 
     /// @brief Returns the mutex protecting the static registry from concurrent access.
+    /// @details A SpinMutex instead of std::mutex: a contended std::mutex blocks in the futex
+    /// syscall, which MoniLisa does not allow for EB corbos Linux for Safety Applications HI apps.
     /// @return A reference to the static mutex guarding get_registry().
-    static std::mutex& get_registry_mutex();
+    static internal::SpinMutex& get_registry_mutex();
 
   private:
     /// internal representation of the ID, that was passed in constructor
@@ -154,7 +158,7 @@ class IdentifierHash final
 /// @return A reference to the output stream.
 inline std::ostream& operator<<(std::ostream& stream, const IdentifierHash& id_hash) noexcept(false)
 {
-    const std::lock_guard<std::mutex> lock(IdentifierHash::get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(IdentifierHash::get_registry_mutex());
     const auto& reg = IdentifierHash::get_registry();
     const auto it = reg.find(id_hash.data());
     if (it != reg.end())
@@ -194,7 +198,7 @@ namespace score::mw::lifecycle
 inline score::mw::log::LogStream& operator<<(score::mw::log::LogStream& stream, const IdentifierHash& id_hash) noexcept(
     false)
 {
-    const std::lock_guard<std::mutex> lock(IdentifierHash::get_registry_mutex());
+    const std::lock_guard<internal::SpinMutex> lock(IdentifierHash::get_registry_mutex());
     const auto& reg = IdentifierHash::get_registry();
     const auto it = reg.find(id_hash.data());
     if (it != reg.end())

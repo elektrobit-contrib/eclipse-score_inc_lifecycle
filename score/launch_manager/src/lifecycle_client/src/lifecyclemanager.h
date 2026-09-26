@@ -20,10 +20,10 @@
 #include "score/os/utils/signal_impl.h"
 
 #include <score/stop_token.hpp>
+#include <score/thread_compat.hpp>
 
 #include <atomic>
 #include <cstdint>
-#include <thread>
 
 namespace score
 {
@@ -59,7 +59,7 @@ class LifeCycleManager
     /**
      * \brief The thread dedicated to signal handling.
      */
-    std::thread m_signal_handler_thread; /* NOLINT(score-banned-type) using std::thread by desing */
+    score::cpp::compat::thread m_signal_handler_thread; /* NOLINT(score-banned-type) using a thread by design */
 
     std::unique_ptr<score::os::Signal> signal_;
 

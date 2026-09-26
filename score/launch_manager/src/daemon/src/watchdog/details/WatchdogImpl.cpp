@@ -14,6 +14,7 @@
 #include "score/launch_manager/src/daemon/src/common/log.hpp"
 
 #include <score/assert.hpp>
+#include <score/exception_compat.hpp>
 
 #include "score/mw/launch_manager/alive_monitor/details/timers/OsClockInterface.hpp"
 #include "score/mw/launch_manager/configuration/config.hpp"
@@ -55,7 +56,7 @@ bool WatchdogImpl::init(
     std::int64_t cycle_time_ns) noexcept
 {
     bool isSuccess{true};
-    try
+    SCORE_CPP_TRY
     {
         if (watchdog_config.max_timeout_ms > std::numeric_limits<std::uint16_t>::max())
         {
@@ -79,7 +80,7 @@ bool WatchdogImpl::init(
             isSuccess = false;
         }
     }
-    catch (const std::exception& e)
+    SCORE_CPP_CATCH(std::exception, e)
     {
         isSuccess = false;
         watchdogDevice_.reset();

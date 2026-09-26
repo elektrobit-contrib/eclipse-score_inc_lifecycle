@@ -19,8 +19,9 @@
 #include "score/mw/launch_manager/common/log.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/icomponent_controller.hpp"
 #include <memory>
-#include <thread>
 #include <vector>
+
+#include <score/thread_compat.hpp>
 
 namespace score::mw::lifecycle::internal
 {
@@ -47,7 +48,7 @@ class ThreadPool final
         for (uint32_t i = 0U; i < num_threads; ++i)
         {
             static_cast<void>(i);
-            worker_threads_.emplace_back(std::make_unique<std::thread>(&ThreadPool::run, this));
+            worker_threads_.emplace_back(std::make_unique<score::cpp::compat::thread>(&ThreadPool::run, this));
         }
     }
 
@@ -112,7 +113,7 @@ class ThreadPool final
     IComponentController& component_controller_;
 
     /// @brief Vector of worker threads.
-    std::vector<std::unique_ptr<std::thread>> worker_threads_{};
+    std::vector<std::unique_ptr<score::cpp::compat::thread>> worker_threads_{};
 };
 
 }  // namespace score::mw::lifecycle::internal

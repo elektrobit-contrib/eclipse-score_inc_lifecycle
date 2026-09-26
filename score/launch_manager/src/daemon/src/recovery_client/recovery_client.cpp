@@ -19,13 +19,13 @@ namespace score::mw::lifecycle
 
 void RecoveryClient::setRecoveryRequestCallback(RecoveryRequestCallback callback) noexcept
 {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
+    std::lock_guard<internal::SpinMutex> lock(callback_mutex_);
     callback_ = std::move(callback);
 }
 
 bool RecoveryClient::sendRecoveryRequest(const score::mw::lifecycle::IdentifierHash& process_identifier) noexcept
 {
-    std::lock_guard<std::mutex> lock(callback_mutex_);
+    std::lock_guard<internal::SpinMutex> lock(callback_mutex_);
     if (!callback_)
     {
         return false;

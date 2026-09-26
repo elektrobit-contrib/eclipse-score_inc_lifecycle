@@ -81,7 +81,7 @@ TEST_F(IdentifierHashTest, IdentifierHash_invalid_hash_no_string_representation)
 
     // Clear registry to simulate missing entry
     {
-        const std::lock_guard<std::mutex> lock(IdentifierHash::get_registry_mutex());
+        const std::lock_guard lock(IdentifierHash::get_registry_mutex());
         IdentifierHash::get_registry().clear();
     }
 

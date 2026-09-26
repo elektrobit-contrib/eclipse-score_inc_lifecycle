@@ -15,7 +15,8 @@
 #define OS_HANDLER_HPP_INCLUDED
 
 #include <chrono>
-#include <thread>
+
+#include <score/thread_compat.hpp>
 
 #include "score/mw/launch_manager/process_group_manager/details/safe_process_map.hpp"
 #include "score/os/sys_wait.h"
@@ -86,7 +87,7 @@ class OsHandler final
     score::os::SysWait& sys_wait_;
 
     /// @brief Thread object to manage execution of the run method.
-    std::thread os_handler_{&score::mw::lifecycle::internal::OsHandler::run, this};
+    score::cpp::compat::thread os_handler_{&score::mw::lifecycle::internal::OsHandler::run, this};
 };
 
 }  // namespace score::mw::lifecycle::internal

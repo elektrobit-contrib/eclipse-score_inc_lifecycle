@@ -26,5 +26,6 @@ cc_library(
     deps = [
         "//score/launch_manager/src/control_client/src/details:control_client_impl",
         "//score/launch_manager/src/daemon/src/common:identifier_hash",
+        "@score_baselibs//score/language/futurecpp",
     ],
 )

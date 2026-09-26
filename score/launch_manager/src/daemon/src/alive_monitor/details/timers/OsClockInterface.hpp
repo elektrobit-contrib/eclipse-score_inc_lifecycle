@@ -14,7 +14,9 @@
 #ifndef OSCLOCKINTERFACE_HPP_INCLUDED
 #define OSCLOCKINTERFACE_HPP_INCLUDED
 
+#include <cerrno>
 #include <chrono>
+#include <ctime>
 
 namespace score::mw::lifecycle::internal::saf::timers
 {
@@ -43,10 +45,40 @@ class OsClockInterface
     /* RULECHECKER_comment(0, 10, check_max_parameters, "clock_nanosleep internally\
        is a standard library function requires 4 parameters", true_no_defect) */
     /// @brief Sleep for the amount of time
-    /// @details By default the POSIX clock_nanosleep() call shall be used
+    /// @details EB corbos Linux for Safety Applications (HI application) PoC:
+    /// clock_nanosleep (syscall 115) is not on MoniLisa's syscall allowlist, nanosleep (101) is, and
+    /// lisa-libc (musl) only maps clock_nanosleep() to nanosleep for CLOCK_REALTIME without flags.
+    /// An absolute CLOCK_MONOTONIC deadline (TIMER_ABSTIME) is therefore converted into a relative
+    /// nanosleep. Unlike a real absolute sleep this can overshoot by the time between reading the
+    /// clock and going to sleep; that is acceptable for the PoC. On EINTR the caller retries and the
+    /// remaining time is recomputed from the absolute deadline, so no time is lost.
+    /// Returns 0 or an error number, like clock_nanosleep().
     virtual int clockNanosleep(int f_flags, const struct timespec* f_req, struct timespec* f_rem) const
     {
-        return ::clock_nanosleep(CLOCK_MONOTONIC, f_flags, f_req, f_rem);
+        if ((f_flags & TIMER_ABSTIME) == 0)
+        {
+            return (::nanosleep(f_req, f_rem) == 0) ? 0 : errno;
+        }
+
+        struct timespec now{};
+        if (::clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        {
+            return errno;
+        }
+
+        constexpr long kNanosecondsPerSecond{1000000000L};
+        struct timespec relative{f_req->tv_sec - now.tv_sec, f_req->tv_nsec - now.tv_nsec};
+        if (relative.tv_nsec < 0)
+        {
+            relative.tv_nsec += kNanosecondsPerSecond;
+            --relative.tv_sec;
+        }
+        if (relative.tv_sec < 0)
+        {
+            return 0;  // deadline already passed
+        }
+
+        return (::nanosleep(&relative, nullptr) == 0) ? 0 : errno;
     }
 
     /// @brief Get the current timestamp for the given clock
@@ -57,10 +89,14 @@ class OsClockInterface
     }
 
     /// @brief Get the clock resolution
-    /// @details By default the POSIX clock_getres() call shall be used
+    /// @details EB corbos Linux for Safety Applications (HI application) PoC:
+    /// clock_getres (syscall 114) is not on MoniLisa's syscall allowlist. With high-resolution timers,
+    /// which the arm64 Linux kernels in use have, Linux reports 1 ns for CLOCK_MONOTONIC, so return that.
     virtual int clockGetRes(struct timespec* f_res) const
     {
-        return ::clock_getres(CLOCK_MONOTONIC, f_res);
+        f_res->tv_sec = 0;
+        f_res->tv_nsec = 1;
+        return 0;
     }
 
     /// @brief Start the measurement of the initialization process
