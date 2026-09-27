@@ -169,6 +169,38 @@ class PhmDaemon final : public ISupervisionFactory
         return true;
     }
 
+    /// @pre PhmDaemon::init() has been invoked without errors
+    /// @brief Start cyclic execution driven by pollCyclic() instead of the blocking loop of startCyclicExec().
+    /// @details HI application PoC: Launch Manager is single-threaded (HI applications cannot create threads).
+    /// @return bool false in case start of cyclic execution failed
+    bool startCyclicPolling() noexcept
+    {
+        const std::chrono::nanoseconds startTimestamp{cycleTimer.start()};
+        if (startTimestamp.count() == 0U)
+        {
+            LM_LOG_ERROR() << "Phm Daemon: Failed to get initial timestamp";
+            return false;
+        }
+
+#ifdef LAUNCH_MANAGER_ALIVE_SUPERVISION
+        processStateReader.distributeExmActivation(startTimestamp);
+#endif
+        pollingStarted = true;
+        return true;
+    }
+
+    /// @brief Performs the cyclic triggers of every cycle whose deadline has passed. Never blocks.
+    void pollCyclic() noexcept
+    {
+        // Bounded catch-up if the main loop was late
+        constexpr int kMaxCyclesPerPoll{4};
+        for (int cycle = 0; pollingStarted && (cycle < kMaxCyclesPerPoll) && cycleTimer.deadlineReached(); ++cycle)
+        {
+            performCyclicTriggers();
+            (void)cycleTimer.calcNextShot();
+        }
+    }
+
     /// @brief @see ISupervisonFactory::constructSupervision
     std::unique_ptr<IAliveSupervisionHandle> constructSupervision(
         const IdentifierHash id,
@@ -206,6 +238,9 @@ class PhmDaemon final : public ISupervisionFactory
 
     /// @brief Observable Event Reader for PHM daemon
     ObservableEventReader supervisionStateReader_;
+
+    /// @brief Set by startCyclicPolling()
+    bool pollingStarted{false};
 };
 
 }  // namespace score::mw::lifecycle::internal::saf::daemon

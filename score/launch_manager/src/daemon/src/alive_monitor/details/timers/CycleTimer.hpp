@@ -111,6 +111,18 @@ class CycleTimer
     /// @details Increments for the given time interval and normalizes the timespec struct (see 'handleOverflow()').
     struct timespec& calcNextShot() noexcept;
 
+    /// @brief Non-blocking alternative to sleep().
+    /// @return True once the current deadline has passed.
+    bool deadlineReached() const noexcept
+    {
+        struct timespec now = {};
+        if (0 != osInterface->clockGetTime(&now))
+        {
+            return false;
+        }
+        return (now.tv_sec > deadline.tv_sec) || ((now.tv_sec == deadline.tv_sec) && (now.tv_nsec >= deadline.tv_nsec));
+    }
+
   private:
     /// @pre 'calcNextShot()'
     /// @brief Corrects the timespec object after a time interval increment

@@ -133,6 +133,12 @@ struct IpcCommsSync final
 
     /// @brief Set by cancelWait().
     std::atomic_bool cancelled_{false};
+
+    /// @brief pollForkRunning(): kRunning was acknowledged, waiting for kRunningDone until done_deadline_ns_.
+    bool running_acked_{false};
+
+    /// @brief pollForkRunning(): deadline for kRunningDone, in steady clock nanoseconds.
+    std::int64_t done_deadline_ns_{0};
 };
 
 }  // namespace score::mw::lifecycle::internal::osal

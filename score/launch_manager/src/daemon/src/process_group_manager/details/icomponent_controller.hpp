@@ -32,6 +32,9 @@ class IComponentController
     /// event queue
     virtual void terminated(IComponent& component, int32_t status) = 0;
 
+    /// @brief Advances pending component operations; called from the Launch Manager main loop.
+    virtual void poll() = 0;
+
     virtual ~IComponentController() = default;
 };
 

@@ -74,6 +74,20 @@ class IComponent
     /// @returns True if the component is active in the active run target.
     [[nodiscard]] virtual bool active() const = 0;
 
+    /// @returns True while an activation or deactivation started by activate()/deactivate() is still in progress
+    /// and must be driven by continueOperation().
+    [[nodiscard]] virtual bool operationPending() const
+    {
+        return false;
+    }
+
+    /// @brief Advances a pending activation or deactivation without blocking.
+    /// @returns The result of the operation once operationPending() is false, kWaiting before that.
+    [[nodiscard]] virtual RequestResult continueOperation()
+    {
+        return RequestState::kWaiting;
+    }
+
     virtual ~IComponent() = default;
 };
 

@@ -25,23 +25,58 @@ ProcessMonitor::~ProcessMonitor() = default;
 
 void ProcessMonitor::doWork(ComponentTask&& task)
 {
-    auto run_task = [&]() {
-        auto& component = task.component.get();
-        IComponent::RequestResult result;
-
-        switch (task.type)
+    if (task.stop_token.stop_requested())
+    {
+        if (!event_queue_.push(JobSkipped{task.component.get().getIdentifier()}))
         {
-            case ComponentTaskType::kActivate:
-                result = component.activate(task.stop_token);
-                break;
-            case ComponentTaskType::kDeactivate:
-                result = component.deactivate(task.stop_token);
-                break;
+            LM_LOG_ERROR() << "Failed to send job skipped event to event queue!";
+        }
+        return;
+    }
+
+    auto& component = task.component.get();
+    IComponent::RequestResult result;
+
+    switch (task.type)
+    {
+        case ComponentTaskType::kActivate:
+            result = component.activate(task.stop_token);
+            break;
+        case ComponentTaskType::kDeactivate:
+            result = component.deactivate(task.stop_token);
+            break;
+    }
+
+    if (component.operationPending())
+    {
+        in_flight_.push_back(std::move(task));
+        return;
+    }
+
+    handleResult(task, result);
+}
+
+void ProcessMonitor::poll()
+{
+    // handleResult() may lead to new tasks, but those are only started by the next doWork() call
+    for (auto it = in_flight_.begin(); it != in_flight_.end();)
+    {
+        auto& component = it->component.get();
+        const auto result = component.continueOperation();
+        if (component.operationPending())
+        {
+            ++it;
+            continue;
         }
 
-        return result;
-    };
+        const ComponentTask finished = *it;
+        it = in_flight_.erase(it);
+        handleResult(finished, result);
+    }
+}
 
+void ProcessMonitor::handleResult(const ComponentTask& task, IComponent::RequestResult result)
+{
     auto handle_success = [&]() {
         const IdentifierHash node_identifier = task.component.get().getIdentifier();
         bool push_res = true;
@@ -78,31 +113,12 @@ void ProcessMonitor::doWork(ComponentTask&& task)
         }
     };
 
-    auto handle_state = [&](IComponent::RequestState& state) {
-        switch (state)
-        {
-            case IComponent::RequestState::kSuccess:
-                handle_success();
-                break;
-            case IComponent::RequestState::kWaiting:
-                break;
-        }
-    };
-
-    if (task.stop_token.stop_requested())
-    {
-        if (!event_queue_.push(JobSkipped{task.component.get().getIdentifier()}))
-        {
-            LM_LOG_ERROR() << "Failed to send job skipped event to event queue!";
-        }
-        return;
-    }
-
-    auto result = run_task();
-
     if (result.has_value())
     {
-        handle_state(result.value());
+        if (result.value() == IComponent::RequestState::kSuccess)
+        {
+            handle_success();
+        }
     }
     else
     {

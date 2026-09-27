@@ -185,6 +185,10 @@ class ProcessGroupManager final : public ITransitionResultPublisher
     /// is deferred to a future revision.
     void processComponentEvents();
 
+    /// @brief Reaps terminated children, runs and advances component jobs and runs due alive-monitor cycles.
+    /// @details HI application PoC: replaces the OsHandler, worker-pool and alive-monitor threads. Never blocks.
+    void pollWork();
+
     /// @brief Manage the process group by starting any pending transitions that were requested
     /// @details If the Graph is in the correct state to start a transition (i.e. `kSuccess` or `kUndefined`)
     /// and the pending state is valid and not equal to the last requested state, attempt to start

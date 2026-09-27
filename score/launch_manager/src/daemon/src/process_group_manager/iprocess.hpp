@@ -116,6 +116,11 @@ class IProcess
 
     virtual OsalReturnType waitForkRunning(IpcCommsP sync, std::chrono::milliseconds timeout) = 0;
 
+    /// @brief Non-blocking step of the kRunning handshake, see waitForkRunning().
+    /// @param sync     The valid pointer returned from startProcess. Must not be NULL
+    /// @return kSuccess when the handshake is complete, kTimeout while it is still in progress, kFail on error.
+    virtual OsalReturnType pollForkRunning(IpcCommsP sync) = 0;
+
     /// @brief Ignores a kRunning signal.
     /// @param sync     The pointer returned from startProcess.
     virtual OsalReturnType ignoreRunning(IpcCommsP sync) = 0;

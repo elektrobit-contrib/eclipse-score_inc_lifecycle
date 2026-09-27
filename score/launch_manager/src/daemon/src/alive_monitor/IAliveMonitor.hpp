@@ -32,6 +32,9 @@ class IAliveMonitor
     /// @warning Not valid if @c init() failed
     virtual void stopMonitoring() = 0;
 
+    /// @brief Runs the monitoring cycles that are due; called from the Launch Manager main loop. Never blocks.
+    virtual void pollMonitoring() = 0;
+
     /// @brief Returns an interface for components to register their alive supervision
     /// @warning Not valid if @c init() failed
     [[nodiscard]] virtual ISupervisionFactory& getSupervisionFactory() const = 0;

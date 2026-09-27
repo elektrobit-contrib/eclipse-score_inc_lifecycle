@@ -14,31 +14,29 @@
 #include "score/mw/launch_manager/process_group_manager/details/os_handler.hpp"
 #include "score/mw/launch_manager/common/log.hpp"
 
+#include <sys/wait.h>
+
 namespace score::mw::lifecycle::internal
 {
 
-void OsHandler::run(void)
+void OsHandler::poll()
 {
-    while (is_running_)
+    while (true)
     {
         int32_t wait_status = 0;
-        auto result = sys_wait_.wait(&wait_status);
+        auto result = sys_wait_.waitpid(-1, &wait_status, WNOHANG);
 
-        if (result.has_value() && result.value() > 0)
+        // 0: children exist but none has terminated; error: no children (ECHILD) or EINTR
+        if (!result.has_value() || (result.value() <= 0))
         {
-            if (score::mw::lifecycle::internal::SafeProcessMapReturnType::kInsertionError ==
-                safe_process_map_.findTerminated(result.value(), wait_status))
-            {
-                LM_LOG_ERROR() << "No more resources available to track process with PID " << result.value()
-                               << "(SafeProcessMap capacity exceeded).";
-            }
+            break;
         }
-        else
+
+        if (score::mw::lifecycle::internal::SafeProcessMapReturnType::kInsertionError ==
+            safe_process_map_.findTerminated(result.value(), wait_status))
         {
-            // This process has no children to wait for at present,
-            // or the wait was interrupted by a signal.
-            // Wait a while to stop this thread from hogging cpu time
-            score::cpp::compat::this_thread::sleep_for(OS_HANDLER_LOOP_DELAY);
+            LM_LOG_ERROR() << "No more resources available to track process with PID " << result.value()
+                           << "(SafeProcessMap capacity exceeded).";
         }
     }
 }

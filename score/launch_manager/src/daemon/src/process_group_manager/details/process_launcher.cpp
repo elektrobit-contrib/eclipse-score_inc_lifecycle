@@ -661,4 +661,67 @@ OsalReturnType ProcessLauncher::waitForkRunning(IpcCommsP sync, std::chrono::mil
                : OsalReturnType::kFail;
 }
 
+OsalReturnType ProcessLauncher::pollForkRunning(IpcCommsP sync)
+{
+    if (!sync)
+    {
+        LM_LOG_ERROR() << "Invalid IPC channel: The IPC channel pointer is null.";
+        return OsalReturnType::kFail;
+    }
+
+    // Polled once per main loop cycle, so the kRunningDone deadline is larger than in waitForkRunning().
+    constexpr std::chrono::milliseconds kDoneTimeout{500};
+    using Clock = score::cpp::compat::steady_clock;
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+
+    IpcMessage msg{};
+    while (true)
+    {
+        const auto received = ipc::receiveMessage(sync->fd_, msg, std::chrono::milliseconds{0});
+        if (received == IpcReceiveResult::kTimeout)
+        {
+            if (sync->running_acked_ && (now_ns >= sync->done_deadline_ns_))
+            {
+                LM_LOG_ERROR() << "No kRunning completion from pid" << sync->pid_;
+                return OsalReturnType::kFail;
+            }
+            return OsalReturnType::kTimeout;
+        }
+        if (received != IpcReceiveResult::kOk)
+        {
+            return OsalReturnType::kFail;
+        }
+
+        if (sync->running_acked_)
+        {
+            if (msg.type == IpcMessageType::kRunningDone)
+            {
+                return OsalReturnType::kSuccess;
+            }
+            continue;
+        }
+        if (msg.type != IpcMessageType::kRunning)
+        {
+            continue;
+        }
+
+        // Reports from other processes that inherited the socket (e.g. forked grandchildren) are rejected.
+        const bool valid = msg.pid == sync->pid_;
+        IpcMessage reply{};
+        reply.type = valid ? IpcMessageType::kRunningAck : IpcMessageType::kRunningNack;
+        if (!ipc::sendMessage(sync->fd_, reply))
+        {
+            LM_LOG_ERROR() << "Sending kRunning acknowledgement failed:" << errno_message(errno);
+            return OsalReturnType::kFail;
+        }
+        if (!valid)
+        {
+            LM_LOG_WARN() << "Rejected kRunning report from pid" << msg.pid << ", expected pid" << sync->pid_;
+            continue;
+        }
+        sync->running_acked_ = true;
+        sync->done_deadline_ns_ = now_ns + std::chrono::nanoseconds{kDoneTimeout}.count();
+    }
+}
+
 }  // namespace score::mw::lifecycle::internal::osal

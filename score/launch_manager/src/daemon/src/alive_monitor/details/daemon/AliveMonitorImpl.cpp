@@ -64,25 +64,27 @@ bool AliveMonitorImpl::init() noexcept
 
 void AliveMonitorImpl::startMonitoring() noexcept
 {
-    alive_monitor_thread_ = score::cpp::compat::thread([this]() {
-        threadFn(stop_thread_);
-    });
+    // HI application PoC: no monitoring thread (HI applications cannot create threads), see pollMonitoring().
+    SCORE_LANGUAGE_FUTURECPP_PRECONDITION_PRD_MESSAGE(
+        m_daemon != nullptr, "HealthMonitor: Instance is not initialized!");
+    monitoring_ = m_daemon->startCyclicPolling();
 }
 
 void AliveMonitorImpl::stopMonitoring() noexcept
 {
-    stop_thread_.store(true);
-    if (alive_monitor_thread_.joinable())
+    if (monitoring_)
     {
-        alive_monitor_thread_.join();
+        LM_LOG_INFO() << "Phm Daemon: Received termination request - shutting down";
     }
+    monitoring_ = false;
 }
 
-bool AliveMonitorImpl::threadFn(std::atomic_bool& cancel_thread) noexcept
+void AliveMonitorImpl::pollMonitoring() noexcept
 {
-    SCORE_LANGUAGE_FUTURECPP_PRECONDITION_PRD_MESSAGE(
-        m_daemon != nullptr, "HealthMonitor: Instance is not initialized!");
-    return m_daemon->startCyclicExec(cancel_thread);
+    if (monitoring_)
+    {
+        m_daemon->pollCyclic();
+    }
 }
 
 ISupervisionFactory& AliveMonitorImpl::getSupervisionFactory() const noexcept

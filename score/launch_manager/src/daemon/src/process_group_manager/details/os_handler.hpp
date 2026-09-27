@@ -32,14 +32,12 @@ constexpr std::chrono::milliseconds OS_HANDLER_LOOP_DELAY{100};  // TODO - Defin
 
 /// @brief The OsHandler class notifies a ProcessInfoNode when a child process terminates.
 /// The ProcessInfoNode object is responsible for handling process termination.
-/// The OsHandler runs as a separate thread, usually initiated by the process group manager.
 /// There will only be one instance of OsHandler during the Launch Manager's lifetime.
+/// @details HI application PoC: poll() is called from the Launch Manager main loop; there is no thread.
 class OsHandler final
 {
   public:
     /// @brief Constructs an OsHandler with safe process map and SysWait interface.
-    /// This constructor initializes the OsHandler, starts its execution thread, and prepares it to handle process
-    /// terminations.
     /// @param map A reference to a SafeProcessMap that stores the mapping of processes to be managed.
     /// @param sys_wait A reference to a score::os::SysWait instance used to wait for child process termination.
     ///        Defaults to the production singleton. A mock can be injected for testing.
@@ -48,13 +46,7 @@ class OsHandler final
     {
     }
 
-    /// @brief Stops and and destroy the execution of the OsHandler's thread by setting the is_running_ flag to false,
-    /// allowing the thread to exit its main loop and then joining the thread to ensure proper termination.
-    ~OsHandler()
-    {
-        is_running_ = false;
-        os_handler_.join();
-    }
+    ~OsHandler() = default;
 
     // Rule of five
     /// @brief No copy constructor needed.
@@ -69,25 +61,16 @@ class OsHandler final
     /// @brief No move assignment operator needed.
     OsHandler& operator=(OsHandler&&) = delete;
 
-  private:
-    /// @brief Main run function for the os handler's thread.
-    /// This method continuously checks for terminated processes using the OSAL waitForProcessTermination method
-    /// If a terminated process is found, it locates the corresponding ProcessInfoNode by calling the findTerminated
-    /// method of SafeProcessMap, and then notifies the ProcessInfoNode by calling its terminated method. If no
-    /// processes are terminating, it sleeps for a short duration to prevent CPU hogging.
-    void run();
+    /// @brief Reaps all terminated child processes without blocking and notifies their ProcessInfoNodes
+    /// through SafeProcessMap::findTerminated().
+    void poll();
 
+  private:
     /// @brief A reference to a SafeProcessMap that stores the mapping of processes to be managed.
     SafeProcessMap& safe_process_map_;
 
-    /// @brief Indicates whether the os handler's thread is currently running.
-    std::atomic_bool is_running_{true};
-
     /// @brief Interface to wait for child process termination.
     score::os::SysWait& sys_wait_;
-
-    /// @brief Thread object to manage execution of the run method.
-    score::cpp::compat::thread os_handler_{&score::mw::lifecycle::internal::OsHandler::run, this};
 };
 
 }  // namespace score::mw::lifecycle::internal

@@ -26,45 +26,28 @@
 namespace score::mw::lifecycle::internal
 {
 
-/// @brief Templated worker thread pool for executing jobs from a queue.
-/// This class manages a pool of worker threads that continuously retrieve and execute jobs
-/// from an MPMCConcurrentQueue until the pool is stopped or destructed.
-/// @tparam T The type of items stored in the queue (as std::shared_ptr<T>).
+/// @brief Executes jobs from a queue on the calling thread.
+/// @details EB corbos Linux for Safety Applications (HI application) PoC: this used to be a pool of worker
+/// threads. HI applications cannot create threads (MoniLisa rejects the kernel's tid writes of
+/// pthread_create()), so poll() is called from the Launch Manager main loop instead. Jobs must not block:
+/// components report long-running work through IComponent::operationPending() and the controller's poll().
+/// @tparam T The type of the jobs in the queue.
 template <class T>
 class ThreadPool final
 {
     using Queue = MPMCConcurrentQueue<std::optional<T>, static_cast<std::size_t>(ProcessLimits::kMaxProcesses)>;
 
   public:
-    /// @brief Constructs a ThreadPool with the specified number of threads.
-    ///
-    /// @param queue The MpmcQueue from which threads will take work items.
-    /// @param num_threads Number of threads in the pool.
+    /// @param queue The MpmcQueue from which jobs are taken.
+    /// @param num_threads Unused, kept for interface compatibility.
     /// @param component_controller_ The controller to delegate work to.
     ThreadPool(std::shared_ptr<Queue> queue, uint32_t num_threads, IComponentController& component_controller)
         : the_job_queue_(queue), component_controller_(component_controller)
     {
-        worker_threads_.reserve(num_threads);
-        for (uint32_t i = 0U; i < num_threads; ++i)
-        {
-            static_cast<void>(i);
-            worker_threads_.emplace_back(std::make_unique<score::cpp::compat::thread>(&ThreadPool::run, this));
-        }
+        static_cast<void>(num_threads);
     }
 
-    /// @brief Destructor.
-    /// Requests stop and joins all worker threads.
-    ~ThreadPool()
-    {
-        stop();
-        for (auto& thread : worker_threads_)
-        {
-            if (thread->joinable())
-            {
-                thread->join();
-            }
-        }
-    }
+    ~ThreadPool() = default;
 
     // Rule of five
     /// @brief Copy constructor is deleted to prevent copying.
@@ -79,41 +62,42 @@ class ThreadPool final
     /// @brief Move assignment operator is deleted to prevent moving.
     ThreadPool& operator=(ThreadPool&&) = delete;
 
-    /// @brief Requests all worker threads to stop.
-    /// Calls stop() on the queue, which unblocks all threads waiting in pop().
+    /// @brief No more jobs are executed after this call.
     void stop()
     {
+        stopped_ = true;
         static_cast<void>(the_job_queue_->stop());
     }
 
-  private:
-    /// @brief Entry point for each worker thread.
-    /// Blocks on pop() until a job arrives or the queue is stopped, then executes the job.
-    void run()
+    /// @brief Starts all queued jobs, then advances the jobs that are still in progress.
+    void poll()
     {
-        while (true)
+        while (!stopped_)
         {
-            auto job = the_job_queue_->pop();
+            auto job = the_job_queue_->tryPop();
             if (!job)
             {
-                if (job.error() == ConcurrencyErrc::kStopped)
+                if ((job.error() != ConcurrencyErrc::kTimeout) && (job.error() != ConcurrencyErrc::kStopped))
                 {
-                    break;
+                    LM_LOG_ERROR() << "Got an error getting a job: " << job.error();
                 }
-                LM_LOG_ERROR() << "Got an error getting a job: " << job.error();
-                continue;
+                break;
             }
             component_controller_.doWork(std::move(**job));
         }
+        if (!stopped_)
+        {
+            component_controller_.poll();
+        }
     }
 
-    /// @brief The queue from which each thread takes work.
+  private:
+    /// @brief The queue from which jobs are taken.
     std::shared_ptr<Queue> the_job_queue_{};
 
     IComponentController& component_controller_;
 
-    /// @brief Vector of worker threads.
-    std::vector<std::unique_ptr<score::cpp::compat::thread>> worker_threads_{};
+    bool stopped_{false};
 };
 
 }  // namespace score::mw::lifecycle::internal

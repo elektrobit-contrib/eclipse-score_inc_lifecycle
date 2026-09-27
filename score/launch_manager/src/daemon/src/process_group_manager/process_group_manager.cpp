@@ -246,12 +246,20 @@ bool ProcessGroupManager::run()
             // Wait for something to happen...
             // The wait is kept below the minimum watchdog timeout so that the wait plus per-iteration
             // processing stays within budget for servicing the watchdog each cycle.
+            // HI application PoC: all work is done on this thread, so events only come from pollWork().
+            static_cast<void>(event_queue_->waitForEvents(
+                std::chrono::milliseconds(score::mw::lifecycle::internal::kMainLoopCycleTimeMs)));
 
-            // Wait for a graph-relevant event (activation/deactivation completion or
-            // unexpected termination). All Graph state mutations happen here, on the main thread.
-            if (event_queue_->waitForEvents(
-                    std::chrono::milliseconds(score::mw::lifecycle::internal::kMainLoopCycleTimeMs)))
+            // Finished jobs queue their successors; run a few rounds so a dependency chain of quick
+            // jobs does not take one main loop cycle per level.
+            constexpr int kMaxWorkRounds{8};
+            for (int round = 0; round < kMaxWorkRounds; ++round)
             {
+                pollWork();
+                if (!event_queue_->waitForEvents(std::chrono::milliseconds{0}))
+                {
+                    break;
+                }
                 processComponentEvents();
             }
 
@@ -277,6 +285,19 @@ bool ProcessGroupManager::run()
     allProcessGroupsOff();
 
     return result;
+}
+
+void ProcessGroupManager::pollWork()
+{
+    if (os_handler_)
+    {
+        os_handler_->poll();
+    }
+    if (thread_pool_)
+    {
+        thread_pool_->poll();
+    }
+    alive_monitor_->pollMonitoring();
 }
 
 void ProcessGroupManager::processComponentEvents()
@@ -322,6 +343,7 @@ void ProcessGroupManager::allProcessGroupsOff()
         while (has_state() && (remaining_ms > 0))
         {
             static_cast<void>(event_queue_->waitForEvents(std::chrono::milliseconds(kSleepIntervalMs)));
+            pollWork();
             while (auto event = event_queue_->getNextEvent())
             {
                 if (std::holds_alternative<SupervisionFailure>(*event))

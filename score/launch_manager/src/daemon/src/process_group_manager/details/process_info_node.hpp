@@ -62,8 +62,7 @@ class ProcessInfoNode final : public IComponent
 
     /// @brief Explicit move constructor required due to atomics. PIN must be moveable to exist in the graph
     ProcessInfoNode(ProcessInfoNode&& other) noexcept
-        : terminator_(),
-          has_semaphore_(other.has_semaphore_.load()),
+        : has_semaphore_(other.has_semaphore_.load()),
           pid_(other.pid_),
           exit_code_(other.exit_code_.load()),
           process_state_(other.process_state_.load()),
@@ -91,6 +90,10 @@ class ProcessInfoNode final : public IComponent
     RequestResult tryHandleTermination(int32_t process_status) override;
 
     [[nodiscard]] bool active() const override;
+
+    [[nodiscard]] bool operationPending() const override;
+
+    RequestResult continueOperation() override;
 
     /// @return The OS process ID, or zero if the process has never been started.
     [[nodiscard]] osal::ProcessID getPid() const;
@@ -139,25 +142,61 @@ class ProcessInfoNode final : public IComponent
     /// @return Success state if success has not been returned yet, waiting result otherwise.
     RequestResult tryReportSuccess();
 
-    /// @brief Requests the OS to terminate this process and waits for it to exit.
-    /// This operation cannot fail. If the process does not terminate, the function does not return.
-    void terminateProcess(const score::cpp::stop_token& stop_token);
+    // HI application PoC: Launch Manager is single-threaded (HI applications cannot create threads), so
+    // starting and stopping a process no longer blocks. activate()/deactivate() begin the operation and
+    // continueOperation() advances it once per main loop cycle.
 
-    /// @brief Starts the OS process, retrying up to the configured restart count on failure.
-    /// @return A success if the process reached its ready conditon, an error if startup failed, waiting otherwise.
-    RequestResult startProcess(score::cpp::stop_token stop_token);
+    /// @brief Operation in progress, see continueOperation().
+    enum class Operation : std::uint8_t
+    {
+        kNone,
+        kWaitingForRunning,     ///< waiting for the kRunning handshake until deadline_
+        kWaitingForFile,        ///< waiting for the ready file, checked at next_check_, until deadline_
+        kTerminatingForRetry,   ///< startup timed out; terminating before the next start attempt
+        kTerminating,           ///< deactivation
+    };
 
-    /// @brief Handles the result of inserting the process into the process map after the OS
-    /// process has been created. Routes to the appropriate handler based on whether the
-    /// process is still running or has already terminated.
-    /// @returns An error if the process map error is unrecoverable, the result from the relevant handler otherwise.
-    score::cpp::expected<score::cpp::expected_blank<ComponentError>, ComponentError> handleProcessStarted(
-        const score::cpp::stop_token& stop_token);
+    enum class ReadyCheck : std::uint8_t
+    {
+        kPending,
+        kMet,
+        kNotMet,
+    };
 
-    /// @brief Waits for the process to report kRunning, terminating the process if it times out.
-    /// @post Process state is either running or terminated.
-    /// @returns an error if the startup times out.
-    score::cpp::expected_blank<ComponentError> handleProcessStillStarting(const score::cpp::stop_token& stop_token);
+    using Clock = score::cpp::compat::steady_clock;
+
+    /// @brief Starts the OS process, retrying up to attempts_left_ times on failure.
+    /// @return The activation result, or kWaiting with operation_ set if the start has to wait.
+    RequestResult runStartAttempts();
+
+    /// @brief Records a failed start attempt that may be retried.
+    void recordAttemptFailure(ComponentError error);
+
+    /// @brief Final result of the start attempts.
+    RequestResult concludeStart();
+
+    /// @brief Begins waiting for the ready condition after the process was started.
+    RequestResult beginReadyWait();
+
+    /// @brief Checks the ready condition once and concludes the attempt if it is decided.
+    RequestResult continueReadyWait();
+
+    /// @brief Non-blocking check of the ready condition.
+    ReadyCheck checkReady();
+
+    /// @brief Concludes a start attempt once the ready condition is decided.
+    RequestResult onReadyChecked(ReadyCheck check);
+
+    /// @brief Adds the activation side effects once the activation result is final.
+    RequestResult finishActivation(RequestResult result);
+
+    /// @brief Sends SIGTERM if the process can be terminated.
+    /// @return True if termination is in progress and pollTermination() has to be called.
+    bool beginTermination();
+
+    /// @brief Escalates to SIGKILL after the timeouts.
+    /// @return True once the process has terminated (or cannot be signalled any more).
+    bool pollTermination();
 
     /// @brief Handles the case where the process exited before the map insertion completed.
     /// @returns success only for self-terminating, non-reporting processes with exit status 0.
@@ -166,20 +205,34 @@ class ProcessInfoNode final : public IComponent
     /// @brief Logs that the process has reached the running state.
     void handleProcessRunning();
 
-    /// @brief Sends SIGTERM to the process and waits up to the configured timeout for it to exit. If the timeout is
-    /// reached, force the termination.
-    void handleTerminationProcess(const score::cpp::stop_token& stop_token);
-
-    /// @brief Sends SIGKILL repeatedly until the process exits or the stop token is triggered.
-    void handleForcedTermination(const score::cpp::stop_token& stop_token);
-
     /// @brief Creates the ControlClientChannel from the process's IPC comms handle.
     void setupControlClientChannel();
 
-    /// @brief semaphore used to check termination with timeout
-    osal::Semaphore terminator_{};
+    /// @brief The operation in progress
+    Operation operation_{Operation::kNone};
 
-    /// @brief True if semaphore is being used
+    /// @brief Start attempts left in the current activation
+    std::uint8_t attempts_left_{0U};
+
+    /// @brief Error of the last start attempt
+    std::optional<ComponentError> start_error_{};
+
+    /// @brief Start of the current activation, for logging
+    Clock::time_point start_time_{};
+
+    /// @brief Deadline of the current wait (ready condition, SIGTERM or SIGKILL)
+    Clock::time_point deadline_{};
+
+    /// @brief Next check of a ready file
+    Clock::time_point next_check_{};
+
+    /// @brief True once SIGKILL has been sent
+    bool killing_{false};
+
+    /// @brief Stop token of the current activation
+    score::cpp::stop_token stop_token_{};
+
+    /// @brief True while a requested termination is in progress
     std::atomic_bool has_semaphore_{false};
 
     /// @brief The process id reported by the operating system when the process was started

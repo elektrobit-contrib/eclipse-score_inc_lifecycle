@@ -42,6 +42,9 @@ class ProcessLauncher final : public IProcess
     /// @see IProcess::waitForkRunning() for details
     OsalReturnType waitForkRunning(IpcCommsP sync, std::chrono::milliseconds timeout) override;
 
+    /// @see IProcess::pollForkRunning() for details
+    OsalReturnType pollForkRunning(IpcCommsP sync) override;
+
     /// @see IProcess::waitForkRunning() for details
     OsalReturnType ignoreRunning(IpcCommsP sync) override;
 

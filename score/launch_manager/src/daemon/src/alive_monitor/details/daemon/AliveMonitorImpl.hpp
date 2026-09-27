@@ -55,16 +55,15 @@ class AliveMonitorImpl : public IAliveMonitor
     void stopMonitoring() noexcept override;
 
     /// @brief @see IAliveMonitor definition
+    void pollMonitoring() noexcept override;
+
+    /// @brief @see IAliveMonitor definition
     [[nodiscard]] ISupervisionFactory& getSupervisionFactory() const noexcept override;
 
     /// @brief @see IAliveMonitor definition
     [[nodiscard]] bool init() noexcept override;
 
   private:
-    /// @brief Run the AliveMonitor functionality in a cyclic manner until cancellation is requested.
-    /// @param cancel_thread Atomic boolean flag to signal thread cancellation.
-    bool threadFn(std::atomic_bool& cancel_thread) noexcept;
-
     /// @brief Client to send recovery requests to.
     SptrIRecoveryClient m_recovery_client{nullptr};
     /// @brief Daemon responsible for alive supervisions.
@@ -73,10 +72,8 @@ class AliveMonitorImpl : public IAliveMonitor
     OsClock m_osClock{};
     /// @brief Parameters for alive supervision.
     AliveSupervisionConfig config_;
-    /// @brief Thread in which the alive monitor shall run.
-    score::cpp::compat::thread alive_monitor_thread_{};
-    /// @brief If true, exit the alive monitor thread's loop.
-    std::atomic_bool stop_thread_{false};
+    /// @brief True between startMonitoring() and stopMonitoring().
+    bool monitoring_{false};
     /// @brief The number of components that require alive supervision.
     std::size_t supervised_components_;
 };

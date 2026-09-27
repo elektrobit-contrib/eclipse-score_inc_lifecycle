@@ -194,6 +194,37 @@ class MPMCConcurrentQueue
         return item;
     }
 
+    /// @brief Non-blocking pop.
+    /// @return The next item, or kTimeout if the queue is empty.
+    [[nodiscard]] score::cpp::expected<T, ConcurrencyErrc> tryPop()
+    {
+        const auto wait_result = m_items.timedWait(std::chrono::milliseconds{0});
+
+        if (wait_result == osal::OsalReturnType::kTimeout)
+        {
+            return score::cpp::make_unexpected(ConcurrencyErrc::kTimeout);
+        }
+        else if (wait_result != osal::OsalReturnType::kSuccess)
+        {
+            return score::cpp::make_unexpected(ConcurrencyErrc::kOsError);
+        }
+
+        if (m_stopped.load(std::memory_order_acquire))
+        {
+            static_cast<void>(m_items.post());
+            return score::cpp::make_unexpected(ConcurrencyErrc::kStopped);
+        }
+
+        T item = consume_slot(m_head.fetch_add(1, std::memory_order_relaxed));
+
+        if (m_spaces.post() != osal::OsalReturnType::kSuccess)
+        {
+            return score::cpp::make_unexpected(ConcurrencyErrc::kOsError);
+        }
+
+        return item;
+    }
+
   private:
     /// @brief Spins until the slot at tail is ready, moves the item out, and
     ///        releases the slot.

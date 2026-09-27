@@ -26,8 +26,7 @@ namespace score::mw::lifecycle::internal
 {
 
 ProcessInfoNode::ProcessInfoNode(configuration::ComponentConfig&& config, ProcessHandling process_handling)
-    : terminator_(),
-      has_semaphore_(false),
+    : has_semaphore_(false),
       pid_(0),
       exit_code_(0),
       config_(std::move(config)),
@@ -193,7 +192,6 @@ IComponent::RequestResult ProcessInfoNode::tryHandleTermination(int32_t process_
         setState(ProcessState::kTerminated);
 
         unblockSync();
-        static_cast<void>(terminator_.post());
     }
     else if (process_state_.compare_exchange_strong(starting, ProcessState::kTerminated))  // Process still starting
     {
@@ -240,16 +238,12 @@ bool ProcessInfoNode::isSupervised() const
            app_type == configuration::ApplicationType::StateManager;
 }
 
-IComponent::RequestResult ProcessInfoNode::startProcess(score::cpp::stop_token stop_token)
+IComponent::RequestResult ProcessInfoNode::runStartAttempts()
 {
-    LM_LOG_DEBUG() << "Starting process (" << identifier_ << ") from executable" << config_.deployment_config.bin_dir
-                   << "/" << config_.component_properties.binary_name;
-
-    std::optional<ComponentError> error;
-    const std::chrono::time_point initial_time = score::cpp::compat::steady_clock::now();
-
-    for (std::uint8_t attempts = start_tries_; attempts != 0U; attempts--)
+    while (attempts_left_ != 0U)
     {
+        attempts_left_--;
+
         // setState(kIdle) will fail if the state is:
         // - Starting: this would mean we did not set state to kFailed on failure or exit when we successfully launched
         SCORE_LANGUAGE_FUTURECPP_ASSERT_DBG_MESSAGE(getState() != ProcessState::kStarting, "Process state is invalid");
@@ -260,61 +254,78 @@ IComponent::RequestResult ProcessInfoNode::startProcess(score::cpp::stop_token s
         if (!setState(score::mw::lifecycle::ProcessState::kIdle))
         {
             LM_LOG_WARN() << "Starting process" << this << "failed: termination in progress";
-            error = ComponentError::kErrorBeforeReady;
-            break;
+            start_error_ = ComponentError::kErrorBeforeReady;
+            return concludeStart();
         }
 
         pid_ = 0;
         exit_code_ = 0;
-        error = std::nullopt;
+        start_error_.reset();
         termination_result_ = TeminationResult::kNone;
         static_cast<void>(setState(score::mw::lifecycle::ProcessState::kStarting));  // Cannot fail by design
 
-        if (osal::OsalReturnType::kSuccess == process_handling_.process_interface_->startProcess(pid_, sync_, config_))
-        {
-            const std::chrono::time_point launched_time = score::cpp::compat::steady_clock::now();
-            LM_LOG_DEBUG() << "startProcess pid" << pid_ << "received for process:" << identifier_ << "( startup time:"
-                           << std::chrono::round<std::chrono::microseconds>(launched_time - initial_time) << ")";
-
-            if (configuration::ApplicationType::StateManager ==
-                config_.component_properties.application_profile.application_type)
-            {
-                setupControlClientChannel();
-            }
-            auto res = handleProcessStarted(stop_token);
-            if (!res.has_value())
-            {
-                // Fatal error, do not retry
-                setState(score::mw::lifecycle::ProcessState::kFailed);
-                error = res.error();
-                break;
-            }
-            if (res.value().has_value())
-            {
-                // No error
-                break;
-            }
-            // Ordinary failure happened after the process started, e.g. kRunning timeout
-            SCORE_LANGUAGE_FUTURECPP_ASSERT_DBG_MESSAGE(
-                getState() == ProcessState::kTerminated, "Process was not terminated after failed startup");
-            error = res.value().error();
-        }
-        else
+        if (osal::OsalReturnType::kSuccess != process_handling_.process_interface_->startProcess(pid_, sync_, config_))
         {
             setState(score::mw::lifecycle::ProcessState::kFailed);
-            error = ComponentError::kErrorBeforeReady;
-            break;
+            start_error_ = ComponentError::kErrorBeforeReady;
+            return concludeStart();
         }
 
-        sync_.reset();
-    }
-    const std::chrono::time_point finished_time = score::cpp::compat::steady_clock::now();
-    LM_LOG_DEBUG() << "startProcess for process (" << config_.name << ") done, took"
-                   << std::chrono::round<std::chrono::milliseconds>(finished_time - initial_time);
+        LM_LOG_DEBUG() << "startProcess pid" << pid_ << "received for process:" << identifier_ << "( startup time:"
+                       << std::chrono::round<std::chrono::microseconds>(Clock::now() - start_time_) << ")";
 
-    if (error.has_value())
+        if (configuration::ApplicationType::StateManager ==
+            config_.component_properties.application_profile.application_type)
+        {
+            setupControlClientChannel();
+        }
+
+        switch (process_handling_.process_map_->insertIfNotTerminated(pid_, this))
+        {
+            case score::mw::lifecycle::internal::SafeProcessMapReturnType::kOk:  // Normal case, entry was put in
+                                                                                 // the map, process still running
+                return beginReadyWait();
+            case score::mw::lifecycle::internal::SafeProcessMapReturnType::kYield:
+            {
+                // Process has already exited and tryHandleTermination has completed.
+                const auto res = handleProcessAlreadyTerminated();
+                if (res.has_value())
+                {
+                    return concludeStart();
+                }
+                recordAttemptFailure(res.error());
+                break;
+            }
+            default:
+                // really bad fatal error, should not happen, treat as a failure to set the state & kill the process
+                LM_LOG_ERROR() << "Could not add PID to map!";
+                static_cast<void>(process_handling_.process_interface_->forceTermination(pid_));
+                setState(score::mw::lifecycle::ProcessState::kFailed);
+                start_error_ = ComponentError::kErrorBeforeReady;
+                return concludeStart();
+        }
+    }
+
+    return concludeStart();
+}
+
+void ProcessInfoNode::recordAttemptFailure(ComponentError error)
+{
+    // Ordinary failure happened after the process started, e.g. kRunning timeout
+    SCORE_LANGUAGE_FUTURECPP_ASSERT_DBG_MESSAGE(
+        getState() == ProcessState::kTerminated, "Process was not terminated after failed startup");
+    start_error_ = error;
+    sync_.reset();
+}
+
+IComponent::RequestResult ProcessInfoNode::concludeStart()
+{
+    LM_LOG_DEBUG() << "startProcess for process (" << config_.name << ") done, took"
+                   << std::chrono::round<std::chrono::milliseconds>(Clock::now() - start_time_);
+
+    if (start_error_.has_value())
     {
-        return tryReportError(error.value());
+        return tryReportError(start_error_.value());
     }
 
     if (setState(ProcessState::kRunning))
@@ -363,68 +374,109 @@ void ProcessInfoNode::setupControlClientChannel()
     control_client_channel_ = std::move(channel);
 }
 
-score::cpp::expected_blank<IComponent::ComponentError> ProcessInfoNode::handleProcessStillStarting(
-    const score::cpp::stop_token& stop_token)
+IComponent::RequestResult ProcessInfoNode::beginReadyWait()
 {
-    const bool startup_condition_met = std::visit(
-        [this, &stop_token](auto&& arg) -> bool {
-            using T = std::decay_t<decltype(arg)>;
+    const auto now = Clock::now();
+    deadline_ = now + std::chrono::milliseconds(config_.deployment_config.ready_timeout_ms);
+    next_check_ = now;
 
-            if constexpr (std::is_same_v<T, configuration::ProcessState>)
-            {
-                if (!isReporting())
-                {
-                    // A native process does not report kRunning, so its exit code is the only readiness indication.
-                    return exit_code_ == 0;
-                }
+    // req-id: comp_req__launch_man__path_condition_check
+    if (std::holds_alternative<configuration::FileState>(config_.component_properties.ready_condition))
+    {
+        if (isReporting())
+        {
+            // currently we do not support multiple ready conditions so we need
+            // to ignore the krunning signal.
+            static_cast<void>(process_handling_.process_interface_->ignoreRunning(sync_));
+        }
+        operation_ = Operation::kWaitingForFile;
+    }
+    else if (isReporting())
+    {
+        operation_ = Operation::kWaitingForRunning;
+    }
+    else
+    {
+        // A native process does not report kRunning, so its exit code is the only readiness indication.
+        return onReadyChecked((exit_code_ == 0) ? ReadyCheck::kMet : ReadyCheck::kNotMet);
+    }
 
-                auto wait_res = process_handling_.process_interface_->waitForkRunning(
-                    sync_, std::chrono::milliseconds(config_.deployment_config.ready_timeout_ms));
-                return (wait_res == osal::OsalReturnType::kSuccess) && (exit_code_ == 0);
-            }
-            // req-id: comp_req__launch_man__path_condition_check
-            else if constexpr (std::is_same_v<T, configuration::FileState>)
-            {
+    return continueReadyWait();
+}
 
-                if (isReporting())
-                {
-                    // currently we do not support multiple ready conditions so we need
-                    // to ignore the krunning signal.
-                    auto wait_res = process_handling_.process_interface_->ignoreRunning(sync_);
-                    static_cast<void>(wait_res);
-                }
+IComponent::RequestResult ProcessInfoNode::continueReadyWait()
+{
+    const ReadyCheck check = checkReady();
+    if (check == ReadyCheck::kPending)
+    {
+        return {RequestState::kWaiting};
+    }
+    operation_ = Operation::kNone;
+    return onReadyChecked(check);
+}
 
-                const auto wait_res = process_handling_.file_waiter_->waitForFile(
-                    arg.file_path,
-                    arg.state,
-                    std::chrono::milliseconds(config_.deployment_config.ready_timeout_ms),
-                    arg.polling_interval,
-                    stop_token);
+ProcessInfoNode::ReadyCheck ProcessInfoNode::checkReady()
+{
+    const auto now = Clock::now();
+    const auto met_if_exit_ok = (exit_code_ == 0) ? ReadyCheck::kMet : ReadyCheck::kNotMet;
 
-                if (wait_res != osal::OsalReturnType::kSuccess)
-                {
-                    LM_LOG_ERROR() << "Error Waiting for file";
-                }
+    if (operation_ == Operation::kWaitingForRunning)
+    {
+        const auto poll_res = process_handling_.process_interface_->pollForkRunning(sync_);
+        if (poll_res == osal::OsalReturnType::kSuccess)
+        {
+            return met_if_exit_ok;
+        }
+        if ((poll_res != osal::OsalReturnType::kTimeout) || (getState() == ProcessState::kTerminated) ||
+            (now >= deadline_))
+        {
+            return ReadyCheck::kNotMet;
+        }
+        return ReadyCheck::kPending;
+    }
 
-                return (wait_res == osal::OsalReturnType::kSuccess) && (exit_code_ == 0);
-            }
-        },
-        config_.component_properties.ready_condition);
+    if (now < next_check_)
+    {
+        return ReadyCheck::kPending;
+    }
+    const auto& file = std::get<configuration::FileState>(config_.component_properties.ready_condition);
+    const auto wait_res = process_handling_.file_waiter_->waitForFile(
+        file.file_path, file.state, std::chrono::milliseconds{0}, file.polling_interval, stop_token_);
+    if (wait_res == osal::OsalReturnType::kSuccess)
+    {
+        return met_if_exit_ok;
+    }
+    if ((wait_res == osal::OsalReturnType::kTimeout) && (now < deadline_))
+    {
+        next_check_ = now + file.polling_interval;
+        return ReadyCheck::kPending;
+    }
+    LM_LOG_ERROR() << "Error Waiting for file";
+    return ReadyCheck::kNotMet;
+}
 
-    if (startup_condition_met)
+IComponent::RequestResult ProcessInfoNode::onReadyChecked(ReadyCheck check)
+{
+    if (check == ReadyCheck::kMet)
     {
         handleProcessRunning();
-        return {};
+        return concludeStart();
     }
 
     if (getState() == ProcessState::kTerminated)
     {
-        return score::cpp::make_unexpected(ComponentError::kErrorBeforeReady);
+        recordAttemptFailure(ComponentError::kErrorBeforeReady);
+        return runStartAttempts();
     }
 
     LM_LOG_WARN() << "Got kRunning timeout for process (" << identifier_ << ")";
-    terminateProcess(stop_token);
-    return score::cpp::make_unexpected(ComponentError::kActivationTimedOut);
+    if (beginTermination())
+    {
+        operation_ = Operation::kTerminatingForRetry;
+        return {RequestState::kWaiting};
+    }
+    recordAttemptFailure(ComponentError::kActivationTimedOut);
+    return runStartAttempts();
 }
 
 score::cpp::expected_blank<IComponent::ComponentError> ProcessInfoNode::handleProcessAlreadyTerminated()
@@ -436,27 +488,6 @@ score::cpp::expected_blank<IComponent::ComponentError> ProcessInfoNode::handlePr
     }
     // In all other cases, the process did successfully reach the running state (because pid_ was set).
     return {};
-}
-
-score::cpp::expected<score::cpp::expected_blank<IComponent::ComponentError>, IComponent::ComponentError>
-ProcessInfoNode::handleProcessStarted(const score::cpp::stop_token& stop_token)
-{
-    switch (process_handling_.process_map_->insertIfNotTerminated(pid_, this))
-    {
-        case score::mw::lifecycle::internal::SafeProcessMapReturnType::kOk:  // Normal case, entry was put in
-                                                                             // the map, process still running
-            return handleProcessStillStarting(stop_token);
-        case score::mw::lifecycle::internal::SafeProcessMapReturnType::kYield:
-            // Process has already exited and tryHandleTermination has completed.
-            // tryHandleTermination is called by insertIfNotTerminated() and therefore executes in sequence in this
-            // case.
-            return handleProcessAlreadyTerminated();
-        default:  // Error case when pn == -1
-            // really bad fatal error, should not happen, treat as a failure to set the state & kill the process
-            LM_LOG_ERROR() << "Could not add PID to map!";
-            terminateProcess(stop_token);
-            return score::cpp::make_unexpected(ComponentError::kErrorBeforeReady);
-    }
 }
 
 void ProcessInfoNode::handleProcessRunning()
@@ -471,51 +502,76 @@ void ProcessInfoNode::handleProcessRunning()
     }
 }
 
-void ProcessInfoNode::terminateProcess(const score::cpp::stop_token& stop_token)
+bool ProcessInfoNode::beginTermination()
 {
     LM_LOG_DEBUG() << "terminating process (" << identifier_ << ")";
 
-    if (setState(score::mw::lifecycle::ProcessState::kTerminating))
+    if (!setState(score::mw::lifecycle::ProcessState::kTerminating))
     {
-        handleTerminationProcess(stop_token);
+        return false;
     }
-    LM_LOG_DEBUG() << "terminateProcess for process (" << identifier_ << ") done";
-}
 
-void ProcessInfoNode::handleTerminationProcess(const score::cpp::stop_token& stop_token)
-{
-    static_cast<void>(terminator_.init(0U, false));
     has_semaphore_.store(true);
     LM_LOG_DEBUG() << "Requesting termination of process pid" << pid_ << "(" << identifier_ << ")";
-
-    // handle request termination
-    if ((process_handling_.process_interface_->requestTermination(pid_) == osal::OsalReturnType::kFail) ||
-        (terminator_.timedWait(std::chrono::milliseconds(config_.deployment_config.shutdown_timeout_ms)) ==
-         osal::OsalReturnType::kSuccess))
+    if (process_handling_.process_interface_->requestTermination(pid_) == osal::OsalReturnType::kFail)
     {
-        LM_LOG_DEBUG() << "Queuing jobs after regular termination of process (" << identifier_ << ")";
+        has_semaphore_.store(false);
+        return false;
+    }
+
+    deadline_ = Clock::now() + std::chrono::milliseconds(config_.deployment_config.shutdown_timeout_ms);
+    killing_ = false;
+    return true;
+}
+
+bool ProcessInfoNode::pollTermination()
+{
+    // tryHandleTermination() sets kTerminated once OsHandler::poll() has reaped the process
+    if (getState() == ProcessState::kTerminated)
+    {
+        LM_LOG_DEBUG() << "terminateProcess for process (" << identifier_ << ") done";
+        return true;
+    }
+
+    const auto now = Clock::now();
+    if (now < deadline_)
+    {
+        return false;
+    }
+
+    if (!killing_)
+    {
+        LM_LOG_WARN() << "Process (" << identifier_ << ") did not respond to SIGTERM, sending SIGKILL";
+        killing_ = true;
     }
     else
     {
-        // handle forced termination
-        handleForcedTermination(stop_token);
-    }
-
-    has_semaphore_.store(false);
-    static_cast<void>(terminator_.deinit());
-}
-
-void ProcessInfoNode::handleForcedTermination(const score::cpp::stop_token& stop_token)
-{
-    static_cast<void>(stop_token);  // Not yet supported
-
-    LM_LOG_WARN() << "Process (" << identifier_ << ") did not respond to SIGTERM, sending SIGKILL";
-
-    while ((osal::OsalReturnType::kSuccess == process_handling_.process_interface_->forceTermination(pid_)) &&
-           (terminator_.timedWait(score::mw::lifecycle::internal::kMaxSigKillDelay) != osal::OsalReturnType::kSuccess))
-    {
         LM_LOG_FATAL() << "Process (" << identifier_ << ") did not respond to SIGKILL!!";
     }
+
+    if (osal::OsalReturnType::kSuccess != process_handling_.process_interface_->forceTermination(pid_))
+    {
+        has_semaphore_.store(false);
+        return true;
+    }
+    deadline_ = now + score::mw::lifecycle::internal::kMaxSigKillDelay;
+    return false;
+}
+
+IComponent::RequestResult ProcessInfoNode::finishActivation(RequestResult result)
+{
+    if (operation_ != Operation::kNone)
+    {
+        return {RequestState::kWaiting};
+    }
+    if (result.has_value())
+    {
+        if (auto time = getTimeForAliveState())
+        {
+            supervision_handle_->activateSupervision(time.value());
+        }
+    }
+    return result;
 }
 
 IComponent::RequestResult ProcessInfoNode::activate(score::cpp::stop_token stop_token)
@@ -526,28 +582,77 @@ IComponent::RequestResult ProcessInfoNode::activate(score::cpp::stop_token stop_
        // nothing to do. A component is only restarted after it has been deactivated.
         return tryReportSuccess();
     }
-    auto res = startProcess(std::move(stop_token));
-    if (res.has_value())
-    {
-        if (auto time = getTimeForAliveState())
-        {
-            supervision_handle_->activateSupervision(time.value());
-        }
-    }
-    return res;
+
+    LM_LOG_DEBUG() << "Starting process (" << identifier_ << ") from executable" << config_.deployment_config.bin_dir
+                   << "/" << config_.component_properties.binary_name;
+
+    stop_token_ = std::move(stop_token);
+    attempts_left_ = start_tries_;
+    start_error_.reset();
+    start_time_ = Clock::now();
+    return finishActivation(runStartAttempts());
 }
 
 IComponent::RequestResult ProcessInfoNode::deactivate(score::cpp::stop_token stop_token)
 {
+    static_cast<void>(stop_token);  // Not yet supported
+
+    if (operation_ != Operation::kNone)
+    {
+        LM_LOG_WARN() << "Deactivating process (" << identifier_ << ") while an operation is pending";
+    }
+
     success_returned_.clear();
     reached_ready_.store(false);
     if (auto time = getTimeForAliveState())
     {
         supervision_handle_->deactivateSupervision(time.value());
     }
-    terminateProcess(stop_token);
+
+    if (beginTermination())
+    {
+        operation_ = Operation::kTerminating;
+        return {RequestState::kWaiting};
+    }
     setState(ProcessState::kIdle);
     return IComponent::RequestState::kSuccess;
+}
+
+bool ProcessInfoNode::operationPending() const
+{
+    return operation_ != Operation::kNone;
+}
+
+IComponent::RequestResult ProcessInfoNode::continueOperation()
+{
+    switch (operation_)
+    {
+        case Operation::kWaitingForRunning:
+        case Operation::kWaitingForFile:
+            return finishActivation(continueReadyWait());
+
+        case Operation::kTerminatingForRetry:
+            if (!pollTermination())
+            {
+                return {RequestState::kWaiting};
+            }
+            operation_ = Operation::kNone;
+            recordAttemptFailure(ComponentError::kActivationTimedOut);
+            return finishActivation(runStartAttempts());
+
+        case Operation::kTerminating:
+            if (!pollTermination())
+            {
+                return {RequestState::kWaiting};
+            }
+            operation_ = Operation::kNone;
+            setState(ProcessState::kIdle);
+            return IComponent::RequestState::kSuccess;
+
+        case Operation::kNone:
+        default:
+            return {RequestState::kWaiting};
+    }
 }
 
 bool ProcessInfoNode::active() const
