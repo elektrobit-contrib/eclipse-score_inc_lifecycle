@@ -265,10 +265,13 @@ OsalReturnType ProcessLauncher::startProcess(
             // and raises "Safees: mismatch in execution state" -> safe state.
             //
             // clone() with an explicit stack reports that stack as the child's sp, which matches.
-            // Without CLONE_VM the child still gets its own copy of the address space, i.e. the
-            // same semantics as fork(), and lisa-libc's clone() wrapper runs __post_Fork() in the
-            // child. The stack only has to exist in the child's copy: freeing the parent's copy
-            // after clone() returns does not affect the child.
+            //
+            // CLONE_VM | CLONE_VFORK, as in the HI app-starter: without CLONE_VM the kernel copies the
+            // address space copy-on-write, and the parent's next store to a shared page replaces the
+            // PTE outside an mmap-like syscall -> "Safemem: illegal page table modification".
+            // The child therefore runs on launch_manager's memory until execve(), like after vfork():
+            // handleChildProcess() must not allocate or change state the parent relies on. The parent
+            // is suspended until then, so the stack may be freed once clone() returns.
             struct ChildStartArgs
             {
                 ProcessLauncher* launcher;
@@ -290,7 +293,7 @@ OsalReturnType ProcessLauncher::startProcess(
                 pid = ::clone(
                     child_entry,
                     std::next(child_stack.get(), static_cast<std::ptrdiff_t>(kChildStackSize)),
-                    SIGCHLD,
+                    CLONE_VM | CLONE_VFORK | SIGCHLD,
                     &start_args);
             }
             else

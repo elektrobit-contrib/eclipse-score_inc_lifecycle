@@ -271,8 +271,9 @@ IComponent::RequestResult ProcessInfoNode::runStartAttempts()
             return concludeStart();
         }
 
-        LM_LOG_DEBUG() << "startProcess pid" << pid_ << "received for process:" << identifier_ << "( startup time:"
-                       << std::chrono::round<std::chrono::microseconds>(Clock::now() - start_time_) << ")";
+        LM_LOG_DEBUG() << "startProcess pid" << pid_ << "received for process:" << identifier_
+                       << "( startup time:" << std::chrono::round<std::chrono::microseconds>(Clock::now() - start_time_)
+                       << ")";
 
         if (configuration::ApplicationType::StateManager ==
             config_.component_properties.application_profile.application_type)

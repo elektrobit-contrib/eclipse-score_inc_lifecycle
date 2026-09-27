@@ -150,10 +150,10 @@ class ProcessInfoNode final : public IComponent
     enum class Operation : std::uint8_t
     {
         kNone,
-        kWaitingForRunning,     ///< waiting for the kRunning handshake until deadline_
-        kWaitingForFile,        ///< waiting for the ready file, checked at next_check_, until deadline_
-        kTerminatingForRetry,   ///< startup timed out; terminating before the next start attempt
-        kTerminating,           ///< deactivation
+        kWaitingForRunning,    ///< waiting for the kRunning handshake until deadline_
+        kWaitingForFile,       ///< waiting for the ready file, checked at next_check_, until deadline_
+        kTerminatingForRetry,  ///< startup timed out; terminating before the next start attempt
+        kTerminating,          ///< deactivation
     };
 
     enum class ReadyCheck : std::uint8_t
