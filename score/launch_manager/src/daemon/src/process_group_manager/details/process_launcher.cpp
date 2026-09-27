@@ -26,16 +26,16 @@
 
 #include "score/mw/launch_manager/common/log.hpp"
 #include "score/mw/launch_manager/common/signal_safe_log.hpp"
-#include "score/mw/launch_manager/control/control_client_channel.hpp"
 #include "score/mw/launch_manager/osal/ipc_comms.hpp"
 #include "score/mw/launch_manager/osal/security_policy.hpp"
 #include "score/mw/launch_manager/osal/set_affinity.hpp"
 #include "score/mw/launch_manager/osal/set_groups.hpp"
-#include "score/mw/launch_manager/osal/shm_resize.hpp"
 #include "score/mw/launch_manager/osal/sys_exit.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/process_launcher.hpp"
 #include "score/mw/launch_manager/process_group_manager/iprocess.hpp"
 #include <charconv>
+#include <score/thread_compat.hpp>
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <csignal>
@@ -107,10 +107,9 @@ void handleComms(score::mw::lifecycle::internal::osal::ChildProcessConfig& param
         return;
     }
 
-    param.fd = dup2(param.fd, param.shared_block->sync_fd);  // always make sure we are using fd=3
-    param.shared_block->pid_ = getpid();                     // Store pid for check at client end
+    param.fd = dup2(param.fd, IpcCommsSync::sync_fd);
 
-    // It must be ensured that sync_fd (f3) and control_client_handler_nudge_fd (fd4) remain open depending on
+    // It must be ensured that sync_fd and control_client_fd remain open depending on
     // the communication type. Flag FD_CLOEXEC is cleared conditionally to ensure that the
     // respective file descriptor remains open after the execve call.
     switch (param.shared_block->comms_type_)
@@ -124,7 +123,7 @@ void handleComms(score::mw::lifecycle::internal::osal::ChildProcessConfig& param
                 static_cast<void>(signal_safe_log_errno(errno, "fcntl at line ", __LINE__, " failed"));
                 sysexit(EXIT_FAILURE);
             }
-            close(IpcCommsSync::control_client_handler_nudge_fd);
+            close(IpcCommsSync::control_client_fd);
             break;
         case CommsType::kControlClient:
             if (-1 == fcntl(IpcCommsSync::sync_fd, F_SETFD, 0))
@@ -132,9 +131,11 @@ void handleComms(score::mw::lifecycle::internal::osal::ChildProcessConfig& param
                 static_cast<void>(signal_safe_log_errno(errno, "fcntl at line ", __LINE__, " failed"));
                 sysexit(EXIT_FAILURE);
             }
-            if (-1 == fcntl(IpcCommsSync::control_client_handler_nudge_fd, F_SETFD, 0))
+            if ((-1 == dup2(param.control_fd, IpcCommsSync::control_client_fd)) ||
+                (-1 == fcntl(IpcCommsSync::control_client_fd, F_SETFD, 0)))
             {
-                static_cast<void>(signal_safe_log_errno(errno, "fcntl at line ", __LINE__, " failed"));
+                static_cast<void>(
+                    signal_safe_log_errno(errno, "control client fd setup at line ", __LINE__, " failed"));
                 sysexit(EXIT_FAILURE);
             }
             break;
@@ -219,6 +220,7 @@ OsalReturnType ProcessLauncher::startProcess(
         }
 
         int fd = -1;
+        int control_fd = -1;
         pid = -1;
         block = nullptr;
         bool comms_result = true;
@@ -226,7 +228,7 @@ OsalReturnType ProcessLauncher::startProcess(
         auto app_type = config.component_properties.application_profile.application_type;
         if (app_type != score::mw::lifecycle::internal::configuration::ApplicationType::Native)
         {
-            comms_result = setupComms(block, fd, config);
+            comms_result = setupComms(block, fd, control_fd, config);
         }
 
         if (comms_result)
@@ -251,7 +253,7 @@ OsalReturnType ProcessLauncher::startProcess(
             argv[arg_idx] = nullptr;
             char* const* envp = config.deployment_config.environmental_variables.envp();
 
-            ChildProcessConfig param = {config, fd, block};
+            ChildProcessConfig param = {config, fd, control_fd, block};
 
 #if defined(__linux__)
             // EB corbos Linux for Safety Applications (HI application) PoC: fork() -> clone().
@@ -328,16 +330,23 @@ OsalReturnType ProcessLauncher::startProcess(
                 LM_LOG_ERROR() << "Fork failed: Unable to create a new process.";
             }
 #endif
+            if ((result == OsalReturnType::kSuccess) && block)
+            {
+                block->pid_ = pid;
+            }
         }
         else
         {
-            LM_LOG_ERROR()
-                << "Shared memory creation failed: Unable to create shared memory for kRunning communication.";
+            LM_LOG_ERROR() << "IPC socket creation failed: Unable to create the kRunning / Control Client channel.";
         }
 
         if (fd >= 0)
         {
             close(fd);
+        }
+        if (control_fd >= 0)
+        {
+            close(control_fd);
         }
     }
     else
@@ -350,115 +359,37 @@ OsalReturnType ProcessLauncher::startProcess(
     return result;
 }
 
-bool ProcessLauncher::setupComms(IpcCommsP& block, int& fd, const configuration::ComponentConfig& config)
+bool ProcessLauncher::setupComms(
+    IpcCommsP& block,
+    int& fd,
+    int& control_fd,
+    const configuration::ComponentConfig& config)
 {
-    const auto app_type = config.component_properties.application_profile.application_type;
-
-    size_t length = sizeof(IpcCommsSync);
-    if (configuration::ApplicationType::StateManager == app_type)
-    {
-        length += sizeof(ControlClientChannel);
-    }
-
-    constexpr std::string_view kShmNamePrefix{"/ipc_shared_mem"};
-    std::array<char, static_cast<std::size_t>(ProcessLimits::maxLocalBuffSize)> shm_name{};
-    static_cast<void>(kShmNamePrefix.copy(shm_name.data(), kShmNamePrefix.size()));
-
-    char* const counter_first = std::next(shm_name.data(), static_cast<std::ptrdiff_t>(kShmNamePrefix.size()));
-    // The last byte is excluded from the conversion range so that it keeps the zero from the value
-    // initialization above, which guarantees a null-terminated name for shm_open().
-    char* const counter_last = std::next(shm_name.data(), static_cast<std::ptrdiff_t>(shm_name.size() - 1U));
-
-    const auto conversion = std::to_chars(counter_first, counter_last, shm_name_counter++);
-    if (conversion.ec != std::errc{})
-    {
-        LM_LOG_ERROR() << "Shared memory name truncated: the local buffer is too small for the shared memory "
-                          "object name.";
-        return false;
-    }
-    *conversion.ptr = '\0';
-
-    fd = shm_open(shm_name.data(), O_CREAT | O_EXCL | O_RDWR, 0U);
-    if (fd < 0)
-    {
-        LM_LOG_ERROR() << "shm_open failed:" << config.deployment_config.bin_dir << "/"
-                       << config.component_properties.binary_name
-                       << "Unable to open shared memory object. Error:" << errno_message(errno);
-        return false;
-    }
-
-    shm_unlink(shm_name.data());
-
-    // HI application PoC: ftruncate (syscall 46) is not allowed by MoniLisa, see shm_resize.hpp.
-    if (-1 == resizeSharedMemory(fd, length))
-    {
-        LM_LOG_ERROR() << "resizeSharedMemory failed:" << config.deployment_config.bin_dir << "/"
-                       << config.component_properties.binary_name
-                       << "Unable to set size of shared memory file descriptor. Error:" << errno_message(errno);
-        return false;
-    }
-
-    block = (configuration::ApplicationType::StateManager == app_type) ? initializeControlClient(fd, config)
-                                                                       : IpcCommsSync::getCommsObject(fd);
-    if (!block)
-    {
-        return false;
-    }
-
     // Map application type to CommsType for backward compatibility
-    switch (app_type)
+    CommsType comms_type = CommsType::kReporting;
+    switch (config.component_properties.application_profile.application_type)
     {
         case configuration::ApplicationType::StateManager:
-            block->comms_type_ = CommsType::kControlClient;
+            comms_type = CommsType::kControlClient;
             break;
         case configuration::ApplicationType::Native:
-            block->comms_type_ = CommsType::kNoComms;
+            comms_type = CommsType::kNoComms;
             break;
         case configuration::ApplicationType::Reporting:
         case configuration::ApplicationType::ReportingAndSupervised:
         default:
-            block->comms_type_ = CommsType::kReporting;
+            comms_type = CommsType::kReporting;
             break;
     }
 
-    if (!initializeSemaphores(block))
+    block = IpcCommsSync::create(comms_type, fd, control_fd);
+    if (!block)
     {
-        LM_LOG_ERROR() << "Semaphore init failed:" << config.name
-                       << "Unable to initialize send_sync or reply_sync semaphore.";
+        LM_LOG_ERROR() << "IPC socket creation failed for" << config.name << ":" << errno_message(errno);
         return false;
     }
 
     return true;
-}
-
-IpcCommsP ProcessLauncher::initializeControlClient(int& fd, const configuration::ComponentConfig& config)
-{
-    LM_LOG_DEBUG() << "Initialize the control client for" << config.name << " process";
-    /* Initialise the control client communications */
-    IpcCommsP shared_block = nullptr;
-    ControlClientChannelP scc = ControlClientChannel::initializeControlClientChannel(fd, &shared_block);
-    if (!scc)
-    {
-        LM_LOG_ERROR() << "Failed to obtain ControlClientChannel for " << config.name
-                       << ": initializeControlClientChannel returned nullptr";
-        return nullptr;  // Caller will see shared_block maybe null and treat as failure later.
-    }
-    scc->initialize();
-    return shared_block;
-}
-
-bool ProcessLauncher::initializeSemaphores(IpcCommsP shared_block)
-{
-    bool result = true;
-
-    if (osal::OsalReturnType::kFail == shared_block->send_sync_.init(0U, true) ||
-        osal::OsalReturnType::kFail == shared_block->reply_sync_.init(0U, true))
-    {
-        result = false;
-        LM_LOG_ERROR() << "Semaphore init failed: Unable to initialize send_sync or reply_sync semaphore.";
-    }
-
-    return result;
 }
 
 /// @details The implementation should be async signal safe.
@@ -661,14 +592,16 @@ OsalReturnType ProcessLauncher::ignoreRunning(IpcCommsP sync)
 {
     if (!sync)
     {
-        LM_LOG_ERROR() << "Invalid shared memory pointer: The shared memory pointer is null.";
+        LM_LOG_ERROR() << "Invalid IPC channel: The IPC channel pointer is null.";
         return OsalReturnType::kFail;
     }
 
-    const auto post_res = sync->reply_sync_.post();
-    if (post_res == OsalReturnType::kFail)
+    // Pre-acknowledge, so that a later kRunning report of the child does not block.
+    IpcMessage ack{};
+    ack.type = IpcMessageType::kRunningAck;
+    if (!ipc::sendMessage(sync->fd_, ack))
     {
-        LM_LOG_ERROR() << "Semaphore post failed";
+        LM_LOG_ERROR() << "Sending kRunning acknowledgement failed:" << errno_message(errno);
         return OsalReturnType::kFail;
     }
     return OsalReturnType::kSuccess;
@@ -676,42 +609,56 @@ OsalReturnType ProcessLauncher::ignoreRunning(IpcCommsP sync)
 
 OsalReturnType ProcessLauncher::waitForkRunning(IpcCommsP sync, std::chrono::milliseconds timeout)
 {
-    OsalReturnType result = OsalReturnType::kSuccess;
-
     if (!sync)
     {
-        LM_LOG_ERROR() << "Invalid shared memory pointer: The shared memory pointer is null.";
+        LM_LOG_ERROR() << "Invalid IPC channel: The IPC channel pointer is null.";
         return OsalReturnType::kFail;
     }
 
-    const auto time_res = sync->send_sync_.timedWait(timeout);
-    const auto post_res = sync->reply_sync_.post();
+    using Clock = score::cpp::compat::steady_clock;
+    const auto deadline = Clock::now() + timeout;
 
-    if ((time_res == OsalReturnType::kFail) || (post_res == OsalReturnType::kFail))
+    // Reports from other processes that inherited the socket (e.g. forked grandchildren) are rejected,
+    // and the wait goes on for the process Launch Manager started.
+    while (true)
     {
-        LM_LOG_ERROR() << "Semaphore timedWait or post failed: Unable to wait or post on semaphores within the "
-                          "specified timeout.";
-        result = OsalReturnType::kFail;
-    }
-    else
-    {
-        result = sync->send_sync_.timedWait(std::chrono::milliseconds(100));
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::max(deadline - Clock::now(), Clock::duration{}));
+        IpcMessage msg{};
+        const auto received = ipc::receiveMessage(sync->fd_, msg, remaining, &sync->cancelled_);
+        if (received != IpcReceiveResult::kOk)
+        {
+            if (received != IpcReceiveResult::kCancelled)
+            {
+                LM_LOG_ERROR() << "No kRunning report from pid" << sync->pid_ << "within the specified timeout.";
+            }
+            return OsalReturnType::kFail;
+        }
+        if (msg.type != IpcMessageType::kRunning)
+        {
+            continue;
+        }
+
+        const bool valid = msg.pid == sync->pid_;
+        IpcMessage reply{};
+        reply.type = valid ? IpcMessageType::kRunningAck : IpcMessageType::kRunningNack;
+        if (!ipc::sendMessage(sync->fd_, reply))
+        {
+            LM_LOG_ERROR() << "Sending kRunning acknowledgement failed:" << errno_message(errno);
+            return OsalReturnType::kFail;
+        }
+        if (valid)
+        {
+            break;
+        }
+        LM_LOG_WARN() << "Rejected kRunning report from pid" << msg.pid << ", expected pid" << sync->pid_;
     }
 
-    // HI application PoC: the msync() probe that used to guard this block is gone, because msync
-    // (syscall 227) is not allowed by MoniLisa. It only protected against a crashed child that had
-    // corrupted the shared memory. deinit() is sem_destroy(), which neither lisa-libc (musl) nor glibc
-    // implement with a syscall or a memory access that could fault, so calling it unconditionally is safe.
-    if (sync->send_sync_.deinit() != OsalReturnType::kSuccess)
-    {
-        LM_LOG_WARN() << "Failed to deinitialize send_sync semaphore.";
-    }
-    if (sync->reply_sync_.deinit() != OsalReturnType::kSuccess)
-    {
-        LM_LOG_WARN() << "Failed to deinitialize reply_sync semaphore.";
-    }
-
-    return result;
+    IpcMessage done{};
+    const auto received = ipc::receiveMessage(sync->fd_, done, std::chrono::milliseconds(100), &sync->cancelled_);
+    return ((received == IpcReceiveResult::kOk) && (done.type == IpcMessageType::kRunningDone))
+               ? OsalReturnType::kSuccess
+               : OsalReturnType::kFail;
 }
 
 }  // namespace score::mw::lifecycle::internal::osal

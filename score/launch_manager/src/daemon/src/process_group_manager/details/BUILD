@@ -385,6 +385,7 @@ cc_library(
         "//score/launch_manager/src/daemon/src/osal:set_groups",
         "//score/launch_manager/src/daemon/src/osal:sys_exit",
         "//score/launch_manager/src/daemon/src/process_group_manager:iprocess",
+        "@score_baselibs//score/language/futurecpp",
     ],
 )
 

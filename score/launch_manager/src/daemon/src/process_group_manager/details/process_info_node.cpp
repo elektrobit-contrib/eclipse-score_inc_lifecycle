@@ -167,9 +167,7 @@ void ProcessInfoNode::unblockSync()
     auto sync = sync_;  // take a copy as the pointer otherwise may become invalidated
     if (sync)
     {
-        // note that we ignore the return code. The semaphore operation may fail because it could
-        // be destroyed by another thread
-        static_cast<void>(sync->send_sync_.post());
+        sync->cancelWait();
     }
 }
 

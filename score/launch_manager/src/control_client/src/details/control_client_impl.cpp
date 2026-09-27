@@ -80,14 +80,10 @@ ControlClientImpl::ControlClientImpl(
         instance_created_ = true;
     }
 
-    struct stat stats;
-    const auto fstat_ret = fstat(score::mw::lifecycle::internal::osal::IpcCommsSync::sync_fd, &stats);
-    // Check size we have access of to avoid a crash if fd is not pointing to correct data
-    const auto needed_size = sizeof(score::mw::lifecycle::internal::osal::IpcCommsSync) +
-                             sizeof(score::mw::lifecycle::internal::ControlClientChannel);
-    if (fstat_ret == -1 || stats.st_size != static_cast<off_t>(needed_size))
+    if (!score::mw::lifecycle::internal::osal::ipc::isSocket(
+            score::mw::lifecycle::internal::osal::IpcCommsSync::control_client_fd))
     {
-        LM_LOG_ERROR() << "Control client channel at sync_fd is not valid!";
+        LM_LOG_ERROR() << "Control client channel at control_client_fd is not valid!";
         instance_created_ = false;
         std::abort();
     }

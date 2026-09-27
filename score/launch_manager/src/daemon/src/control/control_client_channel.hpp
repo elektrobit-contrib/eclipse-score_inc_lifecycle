@@ -14,9 +14,14 @@
 #ifndef CONTROL_CLIENT_CHANNEL_HPP_INCLUDED
 #define CONTROL_CLIENT_CHANNEL_HPP_INCLUDED
 
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <memory>
 #include <mutex>
 #include <string_view>
+
+#include <score/thread_compat.hpp>
 
 #include "score/mw/launch_manager/common/process_group_state_id.hpp"
 #include "score/mw/launch_manager/osal/ipc_comms.hpp"
@@ -103,17 +108,6 @@ struct ControlClientCodeMapping
     const char* description;
 };
 
-/// @brief Communications channel used for requests and responses
-struct ControlClientComms final
-{
-    std::atomic_bool empty_;    ///< true when a message can be placed, false when one may be read
-    ControlClientMessage msg_;  ///< The message to be sent
-    // Constructor to initialize all data members
-    ControlClientComms() : empty_(true), msg_()
-    {
-    }
-};
-
 class ControlClientChannel;
 using ControlClientChannelP = std::shared_ptr<ControlClientChannel>;
 
@@ -137,38 +131,26 @@ using ControlClientChannelP = std::shared_ptr<ControlClientChannel>;
 /// undefined state of the process group) will be routed to the correct process
 /// and state by copying the information stored in the graph.
 ///
+/// EB corbos Linux for Safety Applications (HI application) PoC: the channel used to live in shared memory
+/// (see osal/ipc_comms.hpp for why that is not possible). Each side now has its own ControlClientChannel
+/// object on one end of a SOCK_SEQPACKET socket: kControlRequest (SM -> LM), kControlAck and
+/// kControlResponse (LM -> SM).
 class ControlClientChannel final
 {
   public:
-    /// @brief Constructor, deleted. We cannot create or delete objects of this type in the normal ways.
-    ControlClientChannel() = delete;
+    /// @brief Creates a channel on a connected socket.
+    /// @param fd The socket. It is not closed by the channel.
+    /// @param parent Launch Manager only: owner of the socket, kept alive by the channel.
+    explicit ControlClientChannel(int fd, osal::IpcCommsP parent = nullptr) noexcept;
 
-    /// @brief Copy Constructor, deleted. We cannot create or delete objects of this type in the normal ways.
     ControlClientChannel(const ControlClientChannel& other) = delete;
-
-    /// @brief Move Constructor, deleted. We cannot create or delete objects of this type in the normal ways.
     ControlClientChannel(ControlClientChannel&& other) = delete;
-
-    /// @brief Copy assignment operator, deleted. We cannot create or delete objects of this type in the normal ways.
     ControlClientChannel& operator=(const ControlClientChannel& other) = delete;
-
-    /// @brief Move assignment operator, deleted. We cannot create or delete objects of this type in the normal ways.
-    ControlClientChannel& operator=(const ControlClientChannel&& other) = delete;
-
-    /// @brief Desctructor, deleted. We cannot create or delete objects of this type in the normal ways.
-    ~ControlClientChannel() = delete;
-
-    /// @brief Initialise the comms channels
-    /// called when the shared memory is initially created by Launch Manager
-    void initialize();
-
-    /// @brief Deinitialize the comms channels
-    /// called when the shared memory is destroyed by Launch Manager
-    void deinitialize();
+    ControlClientChannel& operator=(ControlClientChannel&& other) = delete;
+    ~ControlClientChannel() = default;
 
     /// @brief Send a request to the LM and get the response
     /// Used by the Control Client to send a request.
-    /// Posts on the semaphore channel to wake Control Client handler up.
     /// Will block until the request is acknowledged.
     /// Not thread-safe; expected to be used by one thread only.
     /// Note there is no time-out, because if LM is not
@@ -203,49 +185,26 @@ class ControlClientChannel final
     /// @return true if a response was available, false otherwise
     bool getResponse(ControlClientMessage& msg);
 
-    /// @brief This static method returns a pointer to a ControlClientChannel object
-    /// The object won't exist unless the comms_type_ is kControlClient
-    /// Note that the ControlClientChannel object is in the shared memory after the Comms object
-    /// @param fd - the file descriptor to use, defaults to Comms::sync_fd
-    /// @return pointer to the corresponding ControlClientChannel, or nullptr if it does not exist
-    /// @note This method is for use by the Launch Manager and the Control Client, the Control Client always uses
-    /// the default parameter.
-    static ControlClientChannelP initializeControlClientChannel(
-        int fd = osal::IpcCommsSync::sync_fd,
-        osal::IpcCommsP* mem_ptr = nullptr);
+    /// @brief Returns the Control Client end of the channel (for use by the Control Client library)
+    /// @param fd - the socket to use, defaults to IpcCommsSync::control_client_fd
+    /// @return the channel, or nullptr if fd is not a socket
+    static ControlClientChannelP initializeControlClientChannel(int fd = osal::IpcCommsSync::control_client_fd);
 
-    /// @brief This static method returns a pointer to a ControlClientChannel object
-    /// @param sync a Shared pointer to an existing Comms object
-    /// Note that the ControlClientChannel object is in the shared memory after the Comms object
-    /// Note also that we take a copy of the pointer to the base comms object.
-    /// @return pointer to the corresponding ControlClientChannel, or nullptr if it does not exist
+    /// @brief Returns the Launch Manager end of the channel of a state manager process
+    /// @param sync The IPC channels of the state manager process
+    /// @return the channel, or nullptr if the process is not a state manager
     /// @note this method is for use by the Launch Manager only!
     static ControlClientChannelP getControlClientChannel(osal::IpcCommsP sync);
 
-    /// @brief post on the global shared semaphore to notify the Control Client handler of an action
+    /// @brief Kept for the existing callers. Launch Manager polls all channels every main loop cycle,
+    /// so there is nothing to wake up.
     static void nudgeControlClientHandler();
 
-    /// @brief post on the shared sempahore for this state manager to nudge the LM handler thread
-    void nudgeLMHandler();
-
-    /// @brief Release ownership of the parent comms mapping stored inside the channel
-    /// @details The ControlClientChannel lives in shared memory and its destructor is never run, so any
-    /// std::shared_ptr members would leak their control blocks unless explicitly cleared. This call
-    /// drops the internal reference to the IpcCommsSync mapping allowing it to be unmapped when
-    /// external owners release theirs.
+    /// @brief Release ownership of the parent IPC channels stored inside the channel
     void releaseParentMapping();
 
-    /// @brief semaphore pointer for nudging the Control Client handler (for LM only)
-    static osal::Semaphore* nudgeControlClientHandler_;
-
-    /// @brief Requests (SM -> LM) appear here, i.e. for communication started by SM
-    ControlClientComms request_;
-
-    /// @brief Responses (LM -> SM) are put here, i.e. for communication started by LM
-    ControlClientComms response_;
-
     /// @brief Count of requests to obtain the initial state transition result
-    uint16_t initial_result_count_;
+    uint16_t initial_result_count_{0U};
 
     /// @brief A utility function that converts codes to strings for logging purposes
     /// @param code The code to convert
@@ -253,21 +212,40 @@ class ControlClientChannel final
     std::string_view toString(ControlClientCode code);
 
   private:
-    /// @brief Ensure that the ControlClientChannel was setup properly before
-    /// accessing it
-    /// @details EB corbos Linux for Safety Applications (HI application) PoC: an atomic flag that
-    /// getControlClientChannel() polls, instead of a mutex + condition variable, because those block
-    /// in the futex syscall, which MoniLisa does not allow for HI applications.
-    static std::atomic_bool is_initialized_;
+    static constexpr std::size_t kResponseQueueSize = 8U;
 
-    /// @brief Copy of parent pointer when created from an `IpcCommsSync` object
-    /// @details When a `ControlClientChannel` is created by Launch Manager, we do so by using
-    /// the already mapped memory, since we've close the file descriptor at this point. We need to
-    /// take a copy of the pointer to make sure that the memory is not unmapped.
+    /// @brief Control Client only: moves all pending messages from the socket into ack_ / responses_.
+    /// @pre rx_mutex_ is held.
+    void receivePending();
+
+    /// @brief The connected socket
+    int fd_;
+
+    /// @brief Launch Manager only: keeps the socket open while the channel is in use
     osal::IpcCommsP ipc_parent_;
 
-    /// @brief Semaphore to nudge the LM handler thread in each state manager
-    osal::Semaphore nudge_LM_Handler_;
+    /// @brief Serializes socket reads of the request thread and the response thread in the Control Client
+    score::cpp::compat::mutex rx_mutex_{};
+
+    /// @brief Launch Manager only: the last request received
+    ControlClientMessage request_{};
+
+    /// @brief Launch Manager only: true while request_ is not yet acknowledged
+    bool request_pending_{false};
+
+    /// @brief Control Client only: acknowledgement of the outstanding request
+    ControlClientMessage ack_{};
+
+    /// @brief Control Client only: true if ack_ holds an unread acknowledgement
+    bool ack_available_{false};
+
+    /// @brief Control Client only: received asynchronous responses (FIFO)
+    std::array<ControlClientMessage, kResponseQueueSize> responses_{};
+    std::size_t responses_head_{0U};
+    std::size_t responses_count_{0U};
+
+    /// @brief Control Client only: set when Launch Manager closed the socket
+    bool closed_{false};
 };
 /// @brief Define a constexpr array of ControlClientCodeMapping structures
 /// Each element in the array maps a ControlClientCode to its corresponding description

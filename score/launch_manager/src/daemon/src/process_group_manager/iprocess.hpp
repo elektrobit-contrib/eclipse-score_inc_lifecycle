@@ -34,8 +34,9 @@ struct ChildProcessConfig
 {
     const score::mw::lifecycle::internal::configuration::ComponentConfig&
         config;              ///< child process startup configurations
-    int fd;                  ///< fd File descriptor of the shared memory segment.
-    IpcCommsP shared_block;  ///< sync Pointer to the shared memory block.
+    int fd;                  ///< Child end of the kRunning socket, or -1.
+    int control_fd;          ///< Child end of the Control Client socket, or -1.
+    IpcCommsP shared_block;  ///< Launch Manager's end of the channels, or nullptr for kNoComms.
 };
 
 ///@brief This interface provides functionality that is needed to manage child processes.

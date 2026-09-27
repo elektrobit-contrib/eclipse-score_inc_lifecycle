@@ -11,8 +11,10 @@
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
 
-#include <sys/mman.h>
+#include <cerrno>
 #include <cstring>
+#include <type_traits>
+#include <utility>
 
 #include <score/assert.hpp>
 #include <score/thread_compat.hpp>
@@ -24,233 +26,193 @@
 namespace score::mw::lifecycle::internal
 {
 
-void ControlClientChannel::initialize()
+static_assert(std::is_trivially_copyable_v<ControlClientMessage>, "ControlClientMessage is copied as raw bytes");
+static_assert(sizeof(ControlClientMessage) <= osal::IpcMessage::kMaxPayload, "IpcMessage payload too small");
+
+namespace
 {
-    request_.empty_.store(true);
-    response_.empty_.store(true);
 
-    const auto result = nudge_LM_Handler_.init(0U, true);
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore init failed");
-
-    initial_result_count_ = 0U;
-
-    LM_LOG_DEBUG() << "ControlClientChannel initialized";
+bool sendControlMessage(int fd, osal::IpcMessageType type, const ControlClientMessage& msg)
+{
+    osal::IpcMessage frame{};
+    frame.type = type;
+    static_cast<void>(std::memcpy(frame.payload.data(), &msg, sizeof(msg)));
+    return osal::ipc::sendMessage(fd, frame);
 }
 
-void ControlClientChannel::deinitialize()
+void extractControlMessage(const osal::IpcMessage& frame, ControlClientMessage& msg)
 {
-    const auto result = nudge_LM_Handler_.deinit();
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore deinit failed");
+    static_cast<void>(std::memcpy(&msg, frame.payload.data(), sizeof(msg)));
+}
+
+}  // namespace
+
+ControlClientChannel::ControlClientChannel(int fd, osal::IpcCommsP parent) noexcept
+    : fd_{fd}, ipc_parent_{std::move(parent)}
+{
 }
 
 bool ControlClientChannel::sendResponse(ControlClientMessage& msg)
 {
-    if (!response_.empty_)
+    if (!sendControlMessage(fd_, osal::IpcMessageType::kControlResponse, msg))
     {
-        LM_LOG_DEBUG() << "Failed to send response: response is not empty.";
+        LM_LOG_DEBUG() << "Failed to send response: socket full or closed.";
         return false;
     }
-
-    response_.msg_ = msg;
-    response_.empty_ = false;
-
-    const auto result = nudge_LM_Handler_.post();
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore post failed");
 
     LM_LOG_DEBUG() << "Response sent.";
     return true;
 }
 
+void ControlClientChannel::receivePending()
+{
+    // Stop when the queue is full: the rest stays in the socket until getResponse() makes room.
+    while (!closed_ && (responses_count_ < kResponseQueueSize))
+    {
+        osal::IpcMessage frame{};
+        const auto received = osal::ipc::receiveMessage(fd_, frame, std::chrono::milliseconds{0});
+        if (received == osal::IpcReceiveResult::kClosed)
+        {
+            closed_ = true;
+            LM_LOG_ERROR() << "Launch Manager closed the Control Client channel.";
+        }
+        if (received != osal::IpcReceiveResult::kOk)
+        {
+            break;
+        }
+
+        if (frame.type == osal::IpcMessageType::kControlAck)
+        {
+            extractControlMessage(frame, ack_);
+            ack_available_ = true;
+        }
+        else if (frame.type == osal::IpcMessageType::kControlResponse)
+        {
+            extractControlMessage(frame, responses_[(responses_head_ + responses_count_) % kResponseQueueSize]);
+            ++responses_count_;
+        }
+        else
+        {
+            LM_LOG_WARN() << "Unexpected message type" << static_cast<std::uint32_t>(frame.type)
+                          << "on the Control Client channel.";
+        }
+    }
+}
+
 bool ControlClientChannel::getResponse(ControlClientMessage& msg)
 {
-    bool result = !response_.empty_;
+    std::lock_guard<score::cpp::compat::mutex> lock{rx_mutex_};
+    receivePending();
 
-    if (result)
+    if (responses_count_ == 0U)
     {
-        msg = response_.msg_;
-        response_.empty_ = true;
-        LM_LOG_DEBUG() << "Response retrieved.";
+        return false;
     }
 
-    return result;
+    msg = responses_[responses_head_];
+    responses_head_ = (responses_head_ + 1U) % kResponseQueueSize;
+    --responses_count_;
+    LM_LOG_DEBUG() << "Response retrieved.";
+    return true;
 }
 
 void ControlClientChannel::sendRequest(ControlClientMessage& msg)
 {
-    request_.msg_ = msg;
-    request_.empty_ = false;
-
-    // now map the semaphore and post on it
-    // Attempt to map the semaphore
-    auto* nudgeLM = mmap(
-        NULL,
-        sizeof(osal::Semaphore),
-        PROT_READ | PROT_WRITE,
-        MAP_SHARED,
-        osal::IpcCommsSync::control_client_handler_nudge_fd,
-        0);
-
-    // RULECHECKER_comment(1, 1, check_c_style_cast, "This is the definition provided by the OS and does a C-style
-    // cast.", true)
-    if (nudgeLM != MAP_FAILED)
     {
-        LM_LOG_DEBUG() << "Request sent. Waiting for acknowledgment...";
-        auto* semaphore = static_cast<osal::Semaphore*>(nudgeLM);
-
-        // coverity[cert_mem52_cpp_violation:FALSE] The allocated memory is checked by the containing if statement.
-        const auto result = semaphore->post();
-        SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-            result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore post failed");
-
-        munmap(nudgeLM, sizeof(osal::Semaphore));  // Unmap the semaphore
+        std::lock_guard<score::cpp::compat::mutex> lock{rx_mutex_};
+        ack_available_ = false;
     }
 
-    const auto result = nudge_LM_Handler_.wait();
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore wait failed");
+    if (!sendControlMessage(fd_, osal::IpcMessageType::kControlRequest, msg))
+    {
+        LM_LOG_ERROR() << "ControlClientChannel: sending the request failed:" << errno;
+        msg.request_or_response_ = ControlClientCode::kSetStateFailed;
+        return;
+    }
+    LM_LOG_DEBUG() << "Request sent. Waiting for acknowledgment...";
 
     // Wait for acknowledgment
-    while (!request_.empty_)
+    while (true)
     {
+        {
+            std::lock_guard<score::cpp::compat::mutex> lock{rx_mutex_};
+            receivePending();
+            if (ack_available_)
+            {
+                msg = ack_;
+                ack_available_ = false;
+                break;
+            }
+            if (closed_)
+            {
+                msg.request_or_response_ = ControlClientCode::kSetStateFailed;
+                return;
+            }
+        }
         score::cpp::compat::this_thread::sleep_for(kControlClientPollingDelay);
     }
 
-    msg = request_.msg_;
     LM_LOG_DEBUG() << "Request acknowledged.";
 }
 
 bool ControlClientChannel::getRequest()
 {
-    return !request_.empty_;
+    if (!request_pending_)
+    {
+        osal::IpcMessage frame{};
+        if ((osal::ipc::receiveMessage(fd_, frame, std::chrono::milliseconds{0}) == osal::IpcReceiveResult::kOk) &&
+            (frame.type == osal::IpcMessageType::kControlRequest))
+        {
+            extractControlMessage(frame, request_);
+            request_pending_ = true;
+        }
+    }
+    return request_pending_;
 }
 
 ControlClientMessage& ControlClientChannel::request()
 {
-    return request_.msg_;
+    return request_;
 }
 
 void ControlClientChannel::acknowledgeRequest()
 {
-    const auto result = nudge_LM_Handler_.post();
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore post failed");
-
-    request_.empty_ = true;
+    // request_ keeps the last request: its originating_control_client_ is reused for deferred responses.
+    request_pending_ = false;
+    if (!sendControlMessage(fd_, osal::IpcMessageType::kControlAck, request_))
+    {
+        LM_LOG_ERROR() << "ControlClientChannel: sending the acknowledgement failed:" << errno;
+        return;
+    }
 
     LM_LOG_DEBUG() << "Request acknowledged.";
 }
 
-ControlClientChannelP ControlClientChannel::initializeControlClientChannel(int fileDesc, osal::IpcCommsP* mem_ptr)
+ControlClientChannelP ControlClientChannel::initializeControlClientChannel(int fd)
 {
-    ControlClientChannelP result = nullptr;
-    void* channelMemory = mmap(
-        nullptr,
-        sizeof(ControlClientChannel) + sizeof(osal::IpcCommsSync),
-        PROT_READ | PROT_WRITE,
-        MAP_SHARED,
-        fileDesc,
-        0);
-
-    if (MAP_FAILED == channelMemory)
+    if (!osal::ipc::isSocket(fd))
     {
-        LM_LOG_ERROR() << "mmap failed in initializeControlClientChannel:" << errno_message(errno);
+        LM_LOG_ERROR() << "Control Client channel fd" << fd << "is not a socket.";
         return nullptr;
     }
-
-    auto* commsHeader = static_cast<osal::IpcCommsSync*>(channelMemory);
-
-    if (mem_ptr != nullptr)
-    {
-        *mem_ptr = osal::IpcCommsP(commsHeader, [](osal::IpcCommsSync* ptr) {
-            if (ptr != nullptr)
-            {
-                if (munmap(ptr, sizeof(ControlClientChannel) + sizeof(osal::IpcCommsSync)) == -1)
-                {
-                    LM_LOG_ERROR() << "Unmapping of shared memory (creation path) failed";
-                }
-            }
-        });
-        commsHeader->comms_type_ = osal::CommsType::kControlClient;
-    }
-    else
-    {
-        if (commsHeader->comms_type_ != osal::CommsType::kControlClient)
-        {
-            LM_LOG_ERROR() << "Invalid comms type (" << static_cast<int>(commsHeader->comms_type_)
-                           << ") in initializeControlClientChannel attach path.";
-            if (munmap(channelMemory, sizeof(ControlClientChannel) + sizeof(osal::IpcCommsSync)) == -1)
-            {
-                LM_LOG_ERROR() << "Unmapping after invalid comms type failed";
-            }
-            return nullptr;
-        }
-    }
-
-    char* controlClientStartPtr =
-        std::next(static_cast<char*>(channelMemory), static_cast<std::ptrdiff_t>(sizeof(osal::IpcCommsSync)));
-    result = ControlClientChannelP(
-        static_cast<ControlClientChannel*>(static_cast<void*>(controlClientStartPtr)), [](ControlClientChannel*) {
-        });
-    if (result)
-    {
-        is_initialized_.store(true, std::memory_order_release);
-    }
-    return result;
+    return std::make_shared<ControlClientChannel>(fd);
 }
 
 ControlClientChannelP ControlClientChannel::getControlClientChannel(osal::IpcCommsP sync)
 {
-    ControlClientChannelP result = nullptr;
-    while (!is_initialized_.load(std::memory_order_acquire))
+    if (sync && (osal::CommsType::kControlClient == sync->comms_type_) && (sync->control_fd_ >= 0))
     {
-        score::cpp::compat::this_thread::sleep_for(kControlClientPollingDelay);
-    }
-
-    if (sync && osal::CommsType::kControlClient == sync->comms_type_)
-    {
-        auto* syncMemory = sync.get();
-
-        // Control Client is in shared memory adjacent to ipc comms sync object
-        char* sharedMemoryPtr = static_cast<char*>(static_cast<void*>(syncMemory));
-        std::ptrdiff_t ipcCommSyncStartPtr = static_cast<std::ptrdiff_t>(sizeof(osal::IpcCommsSync));
-        void* controlClientChannelPos = static_cast<void*>(std::next(sharedMemoryPtr, ipcCommSyncStartPtr));
-
-        // coverity[cert_mem56_cpp_violation:INTENTIONAL] Pointer is only owned by one shared pointer.
-        result = ControlClientChannelP(
-            static_cast<ControlClientChannel*>(controlClientChannelPos), [](ControlClientChannel*) {
-            });
-
-        result->ipc_parent_ = sync;
+        const int fd = sync->control_fd_;
         LM_LOG_DEBUG() << "ControlClientChannel obtained from sync.";
-    }
-    else
-    {
-        LM_LOG_ERROR() << "Invalid comms type in getControlClientChannel.";
+        return std::make_shared<ControlClientChannel>(fd, std::move(sync));
     }
 
-    return result;
+    LM_LOG_ERROR() << "Invalid comms type in getControlClientChannel.";
+    return nullptr;
 }
 
 void ControlClientChannel::nudgeControlClientHandler()
 {
-    if (nudgeControlClientHandler_)
-    {
-        const auto result = nudgeControlClientHandler_->post();
-        SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-            result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore post failed");
-
-        LM_LOG_DEBUG() << "Control Client handler nudged";
-    }
-}
-
-void ControlClientChannel::nudgeLMHandler()
-{
-    const auto result = nudge_LM_Handler_.post();
-    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-        result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore post failed");
 }
 
 void ControlClientChannel::releaseParentMapping()
@@ -270,8 +232,5 @@ std::string_view ControlClientChannel::toString(ControlClientCode code)
 
     return "Unknown ControlClientCode";
 }
-
-osal::Semaphore* ControlClientChannel::nudgeControlClientHandler_ = nullptr;
-std::atomic_bool ControlClientChannel::is_initialized_{false};
 
 }  // namespace score::mw::lifecycle::internal

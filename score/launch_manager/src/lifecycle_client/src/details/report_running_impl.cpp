@@ -11,10 +11,9 @@
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
 
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <atomic>
+#include <cstdint>
 #include <variant>
 
 #include "score/result/result.h"
@@ -59,64 +58,56 @@ score::Result<std::monostate> ReportRunningImpl::reportKRunningtoDaemon() const 
     // Define necessary constants
     const int sync_fd = IpcCommsSync::sync_fd;
 
-    struct stat stats;  // Check accessible size to avoid a crash when we do other checks
-    const bool correct_fd = fstat(sync_fd, &stats) != -1 && stats.st_size >= static_cast<off_t>(sizeof(IpcCommsSync));
-
-    if (!correct_fd)
+    if (!ipc::isSocket(sync_fd))
     {
         LM_LOG_ERROR() << "[Lifecycle client] FD " << sync_fd << " is invalid for kRunning report";
         return comms_error;
     }
 
-    // coverity[autosar_cpp14_a18_5_8_violation:FALSE] sync is a shared memory object and so has to be allocated.
-    const IpcCommsP sync = IpcCommsSync::getCommsObject(sync_fd);
-
-    if (!sync)
-    {
-        LM_LOG_ERROR() << "[Lifecycle Client] Failed to access communication channel with Launch Manager.";
-
-        return comms_error;
-    }
-
-    const bool correct_type =
-        sync->comms_type_ == CommsType::kReporting || sync->comms_type_ == CommsType::kControlClient;
-
-    // This is our best safeguard against incorrect data treated as an IPCCommsSync
-    if (!correct_type || sync->pid_ != getpid())
-    {
-        LM_LOG_ERROR() << "[Lifecycle client] Cannot report kRunning from a non-reporting process or a process not "
-                          "started by Launch Manager";
-        return comms_error;
-    }
-
-    if ((sync->comms_type_ == CommsType::kReporting) && close(sync_fd) < 0)
-    {
-        LM_LOG_ERROR() << "[Lifecycle Client] Closing file descriptor failed.";
-
-        return comms_error;
-    }
-
-    if (sync->send_sync_.post() == OsalReturnType::kFail)
+    IpcMessage report{};
+    report.type = IpcMessageType::kRunning;
+    report.pid = static_cast<std::int32_t>(getpid());
+    if (!ipc::sendMessage(sync_fd, report))
     {
         LM_LOG_ERROR() << "[Lifecycle Client] Sending kRunning to Launch Manager failed.";
 
         return comms_error;
     }
 
-    if (sync->reply_sync_.timedWait(score::mw::lifecycle::internal::kMaxRunningDelay) == OsalReturnType::kFail)
+    IpcMessage reply{};
+    if (ipc::receiveMessage(sync_fd, reply, score::mw::lifecycle::internal::kMaxRunningDelay) != IpcReceiveResult::kOk)
     {
         LM_LOG_ERROR() << "[Lifecycle Client] Launch Manager failed to acknowledge kRunning report.";
 
         return comms_error;
     }
 
-    // Final post to semaphore, so LM know that communication channel can be closed now
-    if (sync->send_sync_.post() == OsalReturnType::kFail)
+    // Launch Manager checks the pid, which is our best safeguard against a process it did not start
+    if (reply.type != IpcMessageType::kRunningAck)
     {
-        LM_LOG_ERROR() << "[Lifecycle Client] Final synchronization post failed.";
+        LM_LOG_ERROR() << "[Lifecycle client] Cannot report kRunning from a non-reporting process or a process not "
+                          "started by Launch Manager";
+        return comms_error;
+    }
+
+    // Final message, so LM knows that the communication channel can be closed now
+    IpcMessage done{};
+    done.type = IpcMessageType::kRunningDone;
+    if (!ipc::sendMessage(sync_fd, done))
+    {
+        LM_LOG_ERROR() << "[Lifecycle Client] Final synchronization message failed.";
 
         return comms_error;
     }
+
+    // The Control Client of a state manager has its own socket (IpcCommsSync::control_client_fd)
+    if (close(sync_fd) < 0)
+    {
+        LM_LOG_ERROR() << "[Lifecycle Client] Closing file descriptor failed.";
+
+        return comms_error;
+    }
+
     // Mark as reported if successful
     reported = true;
     // Set return value to success

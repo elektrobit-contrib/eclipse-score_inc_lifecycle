@@ -46,27 +46,16 @@ class ProcessLauncher final : public IProcess
     OsalReturnType ignoreRunning(IpcCommsP sync) override;
 
   private:
-    /// @brief Creates shared memory for communication between processes.
-    /// @param[in,out] sync Pointer to a location to store a pointer to a structure containing
-    ///                     information about the communication channel.
-    /// @param[in,out] fd Reference to an integer where the file descriptor of the shared memory
-    ///                    segment will be stored.
-    /// @param[in] config Pointer to the configuration for initializing the communication.
-    /// @return True if shared memory creation and initialization are successful, false otherwise.
-    bool
-    setupComms(IpcCommsP& sync, int& fd, const score::mw::lifecycle::internal::configuration::ComponentConfig& config);
-
-    /// @brief Initializes semaphores within a given shared memory block.
-    /// @param[in] block Pointer to the shared memory block where semaphores will be initialized.
-    /// @return True if semaphore initialization is successful, false otherwise.
-    bool initializeSemaphores(IpcCommsP block);
-
-    /// @brief Initializes the Control Client for communication using the shared memory block.
-    /// @param[in,out] fd Reference to store the file descriptor of the shared memory.
-    /// @param[in] config Pointer to the configuration for initializing the Control Client.
-    /// @return None.
-    IpcCommsP initializeControlClient(
+    /// @brief Creates the IPC sockets for a child process.
+    /// @param[out] sync Launch Manager's end of the channels.
+    /// @param[out] fd Child end of the kRunning socket.
+    /// @param[out] control_fd Child end of the Control Client socket, or -1.
+    /// @param[in] config Configuration of the child process.
+    /// @return True if the sockets were created, false otherwise.
+    bool setupComms(
+        IpcCommsP& sync,
         int& fd,
+        int& control_fd,
         const score::mw::lifecycle::internal::configuration::ComponentConfig& config);
 
     /// @brief Handles the execution of the child process after clone()/fork().
@@ -81,9 +70,6 @@ class ProcessLauncher final : public IProcess
     /// @return kFail if any operation fails, kSuccess otherwise
     static OsalReturnType setSchedulingAndSecurity(
         const score::mw::lifecycle::internal::configuration::Sandbox& config);
-
-    ///@brief Atomic counter for shared memory names
-    std::atomic_uint32_t shm_name_counter = {0};
 };
 
 }  // namespace score::mw::lifecycle::internal::osal

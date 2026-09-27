@@ -167,6 +167,7 @@ cc_library(
 
 cc_library(
     name = "ipc_comms",
+    srcs = ["details/posix/ipc_comms.cpp"],
     hdrs = [
         "ipc_comms.hpp",
         "return_types.hpp",
@@ -182,6 +183,7 @@ cc_library(
     deps = [
         ":semaphore",
         "//score/launch_manager/src/daemon/src/common:log",
+        "@score_baselibs//score/language/futurecpp",
     ],
 )
 

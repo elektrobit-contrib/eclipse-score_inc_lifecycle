@@ -20,7 +20,6 @@
 #include <ctime>
 
 #include "score/mw/launch_manager/common/log.hpp"
-#include "score/mw/launch_manager/osal/shm_resize.hpp"
 #include "score/mw/launch_manager/process_group_manager/details/process_monitor.hpp"
 #include "score/mw/launch_manager/process_group_manager/process_group_manager.hpp"
 
@@ -179,61 +178,9 @@ void ProcessGroupManager::deinitialize()
 
 bool ProcessGroupManager::initializeControlClientHandler()
 {
-    bool result = false;
-
-    // Create shared memory for the nudge semaphore, using the specific
-    // file descriptor osal::Comms::control_client_handler_nudge_fd, and a random name.
-    // The name is removed from the file system after creation, memory
-    // is mapped and a pointer stored, the FD is kept open.
-    ControlClientChannel::nudgeControlClientHandler_ = nullptr;
-    char shm_name[static_cast<uint32_t>(score::mw::lifecycle::internal::ProcessLimits::maxLocalBuffSize)];
-
-    static_cast<void>(snprintf(
-        shm_name,
-        static_cast<uint32_t>(score::mw::lifecycle::internal::ProcessLimits::maxLocalBuffSize),
-        "/_nudge~._.~me_"));  // random name
-    int fd = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0U);
-
-    if (fd >= 0)
-    {
-        shm_unlink(shm_name);
-
-        // HI application PoC: ftruncate (syscall 46) is not allowed by MoniLisa, see shm_resize.hpp.
-        if (0 == osal::resizeSharedMemory(fd, sizeof(osal::Semaphore)))
-        {
-            int fd2 =
-                dup2(fd, osal::IpcCommsSync::control_client_handler_nudge_fd);  // always make sure we are using fd=4
-            close(fd);
-
-            // dup2 clears the O_CLOEXEC flag so this needs to be set again
-            if (fcntl(fd2, F_SETFD, FD_CLOEXEC) != 0)
-            {
-                ::close(fd2);
-                return false;
-            }
-
-            if (osal::IpcCommsSync::control_client_handler_nudge_fd == fd2)
-            {
-                void* buf = mmap(NULL, sizeof(osal::Semaphore), PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
-
-                // RULECHECKER_comment(1, 1, check_c_style_cast, "This is the definition provided by the OS and does a
-                // C-style cast.", true)
-                if (MAP_FAILED != buf)
-                {
-                    ControlClientChannel::nudgeControlClientHandler_ = static_cast<osal::Semaphore*>(buf);
-                    // coverity[cert_mem52_cpp_violation:FALSE] The allocated memory is checked by the containing if
-                    // statement.
-                    const auto osal_result = ControlClientChannel::nudgeControlClientHandler_->init(0U, true);
-                    SCORE_LANGUAGE_FUTURECPP_ASSERT_MESSAGE(
-                        osal_result == osal::OsalReturnType::kSuccess, "ControlClientChannel semaphore init failed");
-
-                    result = true;
-                }
-            }
-        }
-    }
-
-    return result;
+    // HI application PoC: the nudge semaphore used to live in writable shared memory, which MoniLisa does
+    // not allow. Nothing ever waited on it: run() polls the Control Client channels every cycle.
+    return true;
 }
 
 bool ProcessGroupManager::initializeProcessGroups()
