@@ -2,11 +2,17 @@ diff --git a/comfwdlib/include/comfwdlib/config.h b/comfwdlib/include/comfwdlib/
 new file mode 100644
 --- /dev/null
 +++ b/comfwdlib/include/comfwdlib/config.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,39 @@
 +#ifndef COMFWDLIB_CONFIG_H
 +#define COMFWDLIB_CONFIG_H
 +
 +#include <stdbool.h>
++#include <features.h>
++
++// HI application PoC: lisa-libc (musl) builds are HI applications, glibc builds are LI ones.
++#if defined(__linux__) && !defined(__GLIBC__) && !defined(ENABLE_HI)
++#define ENABLE_HI 1
++#endif
 +
 +/*
 +created using:
