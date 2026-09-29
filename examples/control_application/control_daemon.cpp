@@ -35,9 +35,23 @@ int main()
     score::mw::lifecycle::report_running();
 
     ipc_dropin::Socket<static_cast<size_t>(sizeof(RunTargetInfo)), control_socket_capacity> sm_control_socket{};
-    if (sm_control_socket.create(control_socket_path, 600) != ipc_dropin::ReturnCode::kOk)
+    // /dev/shm may not be mounted yet when started early during boot, so retry for a while.
+    constexpr auto kCreateRetryInterval = std::chrono::milliseconds(100);
+    constexpr int kCreateMaxAttempts = 100;
+    ipc_dropin::ReturnCode create_result = ipc_dropin::ReturnCode::kError;
+    for (int attempt = 1; attempt <= kCreateMaxAttempts && !exitRequested; ++attempt)
     {
-        std::cerr << "Could not create control socket" << std::endl;
+        create_result = sm_control_socket.create(control_socket_path, 600);
+        if (create_result == ipc_dropin::ReturnCode::kOk)
+        {
+            break;
+        }
+        score::cpp::compat::this_thread::sleep_for(kCreateRetryInterval);
+    }
+    if (create_result != ipc_dropin::ReturnCode::kOk)
+    {
+        std::cerr << "Could not create control socket (return code " << static_cast<int>(create_result) << ")"
+                  << std::endl;
         return EXIT_FAILURE;
     }
 
