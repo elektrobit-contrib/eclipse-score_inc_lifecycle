@@ -10,10 +10,16 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  ********************************************************************************/
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 #include "control.hpp"
-#include "ipc_dropin/socket.hpp"
 
 int main(int argc, char** argv)
 {
@@ -23,16 +29,20 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
-    ipc_dropin::Socket<static_cast<size_t>(sizeof(RunTargetInfo)), control_socket_capacity> sm_control_socket{};
-    if (sm_control_socket.connect(control_socket_path) != ipc_dropin::ReturnCode::kOk)
+    const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    sockaddr_un address{};
+    const socklen_t address_length = makeControlSocketAddress(address);
+    if ((fd < 0) || (connect(fd, reinterpret_cast<const sockaddr*>(&address), address_length) != 0))
     {
-        std::cerr << "Could not connect to control socket" << std::endl;
+        std::cerr << "Could not connect to control socket (" << std::strerror(errno) << ")" << std::endl;
         return EXIT_FAILURE;
     }
 
     RunTargetInfo info{};
     std::strncpy(info.runTargetName, argv[1], sizeof(info.runTargetName) - 1);
-    if (ipc_dropin::ReturnCode::kOk == sm_control_socket.trySend(info))
+    const bool sent = send(fd, &info, sizeof(info), 0) == static_cast<ssize_t>(sizeof(info));
+    static_cast<void>(close(fd));
+    if (sent)
     {
         std::cout << "Successfully sent request" << std::endl;
         return EXIT_SUCCESS;

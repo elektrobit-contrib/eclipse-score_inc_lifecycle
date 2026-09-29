@@ -91,6 +91,14 @@ class ControlClient final
     ///
     score::concurrency::InterruptibleFuture<void> ActivateRunTarget(std::string_view runTargetName) const noexcept;
 
+    /// @brief Delivers pending Launch Manager responses to the futures returned by ActivateRunTarget().
+    ///
+    /// Without thread support (EB corbos Linux for Safety Applications HI applications) there is no background
+    /// response thread, so the application must call this cyclically, e.g. from its main loop. Future callbacks
+    /// (Then) run inside this call. With thread support, this is a no-op.
+    ///
+    void PollResponses() const noexcept;
+
   private:
     /// @brief Pointer to implementation (Pimpl), we use this pattern to provide ABI compatibility.
     std::unique_ptr<ControlClientImpl> control_client_impl_;

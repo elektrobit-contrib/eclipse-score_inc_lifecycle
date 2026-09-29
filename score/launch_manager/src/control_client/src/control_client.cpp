@@ -83,4 +83,14 @@ score::concurrency::InterruptibleFuture<void> ControlClient::ActivateRunTarget(
     return retVal_;
 }
 
+void ControlClient::PollResponses() const noexcept
+{
+#if !SCORE_CPP_HAS_STD_THREADS
+    if (control_client_impl_ != nullptr)
+    {
+        control_client_impl_->PollResponses();
+    }
+#endif
+}
+
 }  // namespace score::mw::lifecycle

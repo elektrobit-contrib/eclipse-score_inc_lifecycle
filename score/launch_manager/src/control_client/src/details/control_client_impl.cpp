@@ -104,7 +104,9 @@ ControlClientImpl::ControlClientImpl(
     SCORE_LANGUAGE_FUTURECPP_ASSERT_PRD_MESSAGE(
         score::mw::lifecycle::internal::osal::OsalReturnType::kSuccess == init_result,
         "ControlClient semaphore initialization failed");
+#if SCORE_CPP_HAS_STD_THREADS
     ipc_response_thread_ = std::make_unique<score::cpp::compat::thread>(&ControlClientImpl::run, this);
+#endif
 }
 
 ControlClientImpl::~ControlClientImpl() noexcept
@@ -113,7 +115,7 @@ ControlClientImpl::~ControlClientImpl() noexcept
     instance_created_ = false;
     ipc_response_thread_running_ = false;
 
-    if (ipc_response_thread_->joinable())
+    if ((nullptr != ipc_response_thread_) && ipc_response_thread_->joinable())
     {
         ipc_response_thread_->join();
     }
@@ -123,6 +125,25 @@ ControlClientImpl::~ControlClientImpl() noexcept
 
 void ControlClientImpl::run()
 {
+    // there is no point for this thread to exist if there is no communication with LCM
+    // in that case, we just return from the function
+    if (nullptr != ipc_channel_)
+    {
+        while (ipc_response_thread_running_)
+        {
+            PollResponses();
+            score::cpp::compat::this_thread::sleep_for(score::mw::lifecycle::internal::kControlClientBgThreadSleepTime);
+        }
+    }
+}
+
+void ControlClientImpl::PollResponses() noexcept
+{
+    if (nullptr == ipc_channel_)
+    {
+        return;
+    }
+
     // creating a instance called msg for ControlClientMessage that will handle all the communication between LCM and
     // ControlClientImpl
     score::mw::lifecycle::internal::ControlClientMessage msg;
@@ -190,51 +211,41 @@ void ControlClientImpl::run()
         }
     };
 
-    // there is no point for this thread to exist if there is no communication with LCM
-    // in that case, we just return from the function
-    if (nullptr != ipc_channel_)
+    while (ipc_channel_->getResponse(msg))
     {
-        while (ipc_response_thread_running_)
+        switch (msg.request_or_response_)
         {
-            if (ipc_channel_->getResponse(msg))
-            {
-                switch (msg.request_or_response_)
-                {
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateInvalidArguments:
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateCancelled:
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateFailed:
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateAlreadyInState:
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateTransitionToSameState:
-                    case score::mw::lifecycle::internal::ControlClientCode::kFailedUnexpectedTerminationOnEnter:
-                        funcSetError();
-                        break;
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateInvalidArguments:
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateCancelled:
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateFailed:
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateAlreadyInState:
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateTransitionToSameState:
+            case score::mw::lifecycle::internal::ControlClientCode::kFailedUnexpectedTerminationOnEnter:
+                funcSetError();
+                break;
 
-                    case score::mw::lifecycle::internal::ControlClientCode::kSetStateSuccess:
-                        funcSetValue();
-                        break;
+            case score::mw::lifecycle::internal::ControlClientCode::kSetStateSuccess:
+                funcSetValue();
+                break;
 
-                    case score::mw::lifecycle::internal::ControlClientCode::kFailedUnexpectedTermination:
-                        funcUtermination();
-                        break;
+            case score::mw::lifecycle::internal::ControlClientCode::kFailedUnexpectedTermination:
+                funcUtermination();
+                break;
 
-                    case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateNotSet:
-                    case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateFailed:
-                        funcMcStateWrong();
-                        break;
+            case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateNotSet:
+            case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateFailed:
+                funcMcStateWrong();
+                break;
 
-                    case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateSuccess:
-                        funcMcStateSuccess();
-                        break;
+            case score::mw::lifecycle::internal::ControlClientCode::kInitialMachineStateSuccess:
+                funcMcStateSuccess();
+                break;
 
-                    default:
-                        // score::mw::lifecycle::internal::ControlClientCode::kNotSet is just an initialization value
-                        // not an error
-                        funcDefaultError();
-                        break;
-                }
-            }
-
-            score::cpp::compat::this_thread::sleep_for(score::mw::lifecycle::internal::kControlClientBgThreadSleepTime);
+            default:
+                // score::mw::lifecycle::internal::ControlClientCode::kNotSet is just an initialization value
+                // not an error
+                funcDefaultError();
+                break;
         }
     }
 }

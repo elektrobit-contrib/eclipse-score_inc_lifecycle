@@ -151,6 +151,10 @@ class ControlClientImpl final
     score::Result<score::mw::lifecycle::ExecutionErrorEvent> GetExecutionError(
         const score::mw::lifecycle::IdentifierHash& processGroup) noexcept;
 
+    /// @brief Delivers all pending LCM responses to their futures.
+    /// Without thread support (HI applications) there is no response thread, so the owner must call this cyclically.
+    void PollResponses() noexcept;
+
     ~ControlClientImpl() noexcept;
 
   private:

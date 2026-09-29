@@ -30,9 +30,6 @@ cc_binary(
         ],
     }),
     visibility = ["//visibility:public"],
-    deps = [
-        "//externals/ipc_dropin",
-    ],
 )
 
 cc_binary(
@@ -54,7 +51,6 @@ cc_binary(
     }),
     visibility = ["//visibility:public"],
     deps = [
-        "//externals/ipc_dropin",
         "//score/launch_manager:control_cc",
         "//score/launch_manager:lifecycle_cc",
         "@score_baselibs//score/language/futurecpp",
