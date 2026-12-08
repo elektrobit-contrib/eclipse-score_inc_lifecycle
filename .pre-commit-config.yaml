@@ -43,10 +43,11 @@ repos:
             externals/|
             examples/|
             tests/|
-            score/
+            score/|
+            third_party/
           )
   - repo: https://github.com/eclipse-score/tools
     rev: 7694bf823421b5542cd2f45239b8bdf205dbface
     hooks:
       - id: copyright
-        exclude: ^.github/
+        exclude: ^\.github/

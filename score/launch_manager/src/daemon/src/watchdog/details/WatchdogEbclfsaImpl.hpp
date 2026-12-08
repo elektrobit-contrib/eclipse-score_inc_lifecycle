@@ -23,16 +23,16 @@
 namespace score::mw::lifecycle::internal::watchdog
 {
 
-/// @brief IWatchdogIf implementation which triggers the EBcLfSA platform watchdog via comfwdlib.
+/// @brief IWatchdogIf implementation which triggers the EBcLfSA platform watchdog via shmlib.
 /// @details Unlike the simple Linux/QNX watchdog device implementation, EBcLfSA aliveness is not
 /// signaled through a device file but by periodically writing a heartbeat into a shared memory
-/// region maintained by the hypervisor/platform (see comfwdlib's cfl_watchdog_do_heartbeat()).
+/// region maintained by the hypervisor/platform (see shmlib_watchdog_do_heartbeat()).
 /// Ceasing to feed the heartbeat lets the platform's own supervision eventually react.
 class WatchdogEbclfsaImpl : public IWatchdogIf
 {
   public:
     /// @brief Constructor
-    /// @param[in] os The IEbclfsaWatchdogOs instance used to access the comfwdlib EBcLfSA watchdog API.
+    /// @param[in] os The IEbclfsaWatchdogOs instance used to access the shmlib EBcLfSA watchdog API.
     ///        Defaults to the production singleton. A mock can be injected for testing.
     explicit WatchdogEbclfsaImpl(IEbclfsaWatchdogOs& os = EbclfsaWatchdogOsImpl::instance()) noexcept;
 
@@ -77,7 +77,7 @@ class WatchdogEbclfsaImpl : public IWatchdogIf
     virtual void waitForever() const noexcept;
 
   private:
-    /// @brief Interface used to access the comfwdlib EBcLfSA watchdog API.
+    /// @brief Interface used to access the shmlib EBcLfSA watchdog API.
     IEbclfsaWatchdogOs& os_;
     /// @brief The internal state of this class
     ELibState state_;

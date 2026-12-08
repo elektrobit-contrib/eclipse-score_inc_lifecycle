@@ -19,21 +19,21 @@
 namespace score::mw::lifecycle::internal::watchdog
 {
 
-/// @brief Thin seam around the comfwdlib EBcLfSA watchdog C API so it can be mocked in unit tests.
+/// @brief Thin seam around the shmlib EBcLfSA watchdog C API so it can be mocked in unit tests.
 class IEbclfsaWatchdogOs
 {
   public:
     virtual ~IEbclfsaWatchdogOs() noexcept = default;
 
-    /// @brief Wraps cfl_shm_init(), initializing the comfwdlib shared memory interface.
+    /// @brief Initializes the shmlib shared memory and watchdog interfaces.
     /// @return 0 on success, negative errno on failure.
     virtual std::int32_t shmInit() noexcept = 0;
 
-    /// @brief Wraps cfl_shm_deinit(), tearing down the comfwdlib shared memory interface.
+    /// @brief Tears down the shmlib shared memory interface.
     /// @return 0 on success, negative errno on failure.
     virtual std::int32_t shmDeinit() noexcept = 0;
 
-    /// @brief Wraps cfl_watchdog_do_heartbeat(), signaling aliveness to the EBcLfSA platform watchdog.
+    /// @brief Signals aliveness to the EBcLfSA platform watchdog through shmlib.
     /// @return 0 on success, negative errno on failure.
     virtual std::int32_t doHeartbeat() noexcept = 0;
 
@@ -45,7 +45,7 @@ class IEbclfsaWatchdogOs
     IEbclfsaWatchdogOs& operator=(IEbclfsaWatchdogOs&&) noexcept = default;
 };
 
-/// @brief Production implementation of IEbclfsaWatchdogOs, forwarding calls to comfwdlib.
+/// @brief Production implementation of IEbclfsaWatchdogOs, forwarding calls to shmlib.
 class EbclfsaWatchdogOsImpl final : public IEbclfsaWatchdogOs
 {
   public:

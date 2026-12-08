@@ -62,7 +62,7 @@ cc_library(
     strip_include_prefix = "/score/launch_manager/src/daemon/src/watchdog/details",
     visibility = ["//score/launch_manager/src/daemon/src/watchdog:__subpackages__"],
     deps = [
-        "@ebcl_userland_utils//:comfwdlib",
+        "@shmlib",
     ],
 )
 
